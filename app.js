@@ -1,0 +1,1934 @@
+/* =====================================================================
+   Clear Space — app logic
+   ---------------------------------------------------------------------
+   SECTION 1 is the Whop membership / access check. Edit that block to
+   connect real Whop OAuth + plans. Everything else reads ACCESS.tier,
+   so no other file needs to change.
+   ===================================================================== */
+'use strict';
+
+/* =====================================================================
+   1. ACCESS CONTROL — Whop membership tiers
+   ---------------------------------------------------------------------
+   Free is always the fallback. A user without an active, unexpired
+   membership can never be above Tier 1.
+
+   To go live:
+     1. Fill clientId, companyId and the four plan IDs from Whop.
+     2. Set PREVIEW_ENABLED = false (or leave it; it only affects the
+        preview switcher).
+     3. For the safest token exchange, point sessionEndpoint at your own
+        server (it receives { token } and returns { tier, membership }).
+        Whop's REST API may block direct browser calls, so a tiny proxy
+        is recommended. Without it the app calls Whop directly and falls
+        back to Free on any error.
+   ===================================================================== */
+const WHOP_CONFIG = {
+  clientId: '',                 // Whop OAuth client id
+  companyId: '',                // Whop company / business id
+  redirectUri: location.origin + location.pathname,
+  authorizeUrl: 'https://whop.com/oauth/authorize',
+  apiBase: 'https://api.whop.com/api/v5',
+  sessionEndpoint: '',          // optional: '/api/whop/session'
+  storeUrl: '',                 // your Whop store / checkout URL
+  plans: {
+    pro_monthly:       { id: 'plan_pro_monthly',       tier: 'pro',       label: 'Pro monthly',       price: '$3.25/mo'  },
+    pro_yearly:        { id: 'plan_pro_yearly',        tier: 'pro',       label: 'Pro yearly',        price: '$24.95/yr' },
+    unlimited_monthly: { id: 'plan_unlimited_monthly', tier: 'unlimited', label: 'Unlimited monthly', price: '$4.00/mo'  },
+    unlimited_yearly:  { id: 'plan_unlimited_yearly',  tier: 'unlimited', label: 'Unlimited yearly',  price: '$29.95/yr' }
+  }
+};
+
+/* Preview mode powers the tier switcher in the top bar. Set to false to
+   force real Whop membership checks only. */
+const PREVIEW_ENABLED = true;
+
+const TIERS = {
+  free:      { key: 'free',      label: 'Free',      sub: 'Basic',     monthly: 'Free',    yearly: 'Free',     rank: 0 },
+  pro:       { key: 'pro',       label: 'Pro',       sub: 'Pro',       monthly: '$3.25/mo', yearly: '$24.95/yr', rank: 1 },
+  unlimited: { key: 'unlimited', label: 'Unlimited', sub: 'Unlimited', monthly: '$4.00/mo', yearly: '$29.95/yr', rank: 2 }
+};
+const TIER_KEYS = ['free', 'pro', 'unlimited'];
+
+const ACCESS = { tier: 'free', source: 'default', membership: null, checkedAt: null };
+const tierRank = (t) => (TIERS[t] ? TIERS[t].rank : 0);
+const atLeast = (t, min) => tierRank(t) >= tierRank(min);
+const tier = () => ACCESS.tier;
+const isPro = () => atLeast(ACCESS.tier, 'pro');
+const isUnlimited = () => ACCESS.tier === 'unlimited';
+
+function planTierFromId(planId) {
+  if (!planId) return 'free';
+  let best = 'free';
+  Object.values(WHOP_CONFIG.plans).forEach((plan) => {
+    if (plan.id === planId && tierRank(plan.tier) > tierRank(best)) best = plan.tier;
+  });
+  return best;
+}
+
+function membershipIsActive(m, now = Date.now()) {
+  if (!m) return false;
+  const status = String(m.status || '').toLowerCase();
+  const statusOk = m.valid === true || status === 'active' || status === 'trialing';
+  if (!statusOk) return false;
+  const end = m.renewal_period_end || m.expires_at || m.expiration_date;
+  if (end) {
+    const endMs = typeof end === 'number' ? end * (end < 1e12 ? 1000 : 1) : Date.parse(end);
+    if (Number.isFinite(endMs) && endMs < now) return false; // expired
+  }
+  return true;
+}
+
+/* The one place that turns Whop memberships into a tier. */
+function tierFromMemberships(memberships) {
+  if (!Array.isArray(memberships)) return { tier: 'free', membership: null };
+  let best = 'free';
+  let bestMembership = null;
+  memberships.forEach((m) => {
+    if (!membershipIsActive(m)) return;
+    const planTier = planTierFromId(m.plan_id || m.planId || m.plan_ids?.[0]);
+    if (tierRank(planTier) > tierRank(best)) {
+      best = planTier;
+      bestMembership = m;
+    }
+  });
+  return { tier: best, membership: bestMembership };
+}
+
+function whopSessionToken() {
+  const fromHash = new URLSearchParams(location.hash.replace(/^#/, '')).get('access_token');
+  if (fromHash) {
+    try { sessionStorage.setItem('clearspace.whop.token', fromHash); } catch (e) { /* private mode */ }
+    history.replaceState(null, '', location.pathname + location.search);
+    return fromHash;
+  }
+  try { return sessionStorage.getItem('clearspace.whop.token') || ''; } catch (e) { return ''; }
+}
+
+async function fetchWhopMemberships(token) {
+  if (WHOP_CONFIG.sessionEndpoint) {
+    const res = await fetch(WHOP_CONFIG.sessionEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token })
+    });
+    if (!res.ok) throw new Error('Session exchange failed');
+    const data = await res.json();
+    return { memberships: data.memberships || [], directTier: data.tier || null };
+  }
+  const url = new URL(WHOP_CONFIG.apiBase + '/me/memberships');
+  if (WHOP_CONFIG.companyId) url.searchParams.set('company_id', WHOP_CONFIG.companyId);
+  const res = await fetch(url.toString(), { headers: { Authorization: 'Bearer ' + token } });
+  if (!res.ok) throw new Error('Whop API returned ' + res.status);
+  const data = await res.json();
+  return { memberships: Array.isArray(data) ? data : (data.data || []), directTier: null };
+}
+
+/* Real membership check. Any failure → Tier 1 Free. */
+async function resolveWhopAccess() {
+  const token = whopSessionToken();
+  if (!token) {
+    applyAccess('free', 'fallback', null);
+    return ACCESS;
+  }
+  try {
+    const { memberships, directTier } = await fetchWhopMemberships(token);
+    if (directTier && TIERS[directTier]) {
+      applyAccess(directTier, 'whop', null);
+      return ACCESS;
+    }
+    const { tier: t, membership } = tierFromMemberships(memberships);
+    applyAccess(t, t === 'free' ? 'fallback' : 'whop', membership);
+    return ACCESS;
+  } catch (err) {
+    console.warn('Whop check failed, falling back to Free.', err);
+    applyAccess('free', 'fallback', null);
+    return ACCESS;
+  }
+}
+
+function applyAccess(nextTier, source, membership) {
+  const safeTier = TIERS[nextTier] ? nextTier : 'free';
+  ACCESS.tier = PREVIEW_ENABLED ? ACCESS.tier : safeTier; // preview value is set by setPreviewTier
+  if (!PREVIEW_ENABLED) {
+    ACCESS.source = source;
+    ACCESS.membership = membership || null;
+    ACCESS.checkedAt = Date.now();
+    if (!isPro()) state.quickWin = false;
+  }
+  render();
+}
+
+function startWhopLogin() {
+  if (!WHOP_CONFIG.clientId) {
+    toast('Whop is not connected yet.', 'Add your Whop client ID in app.js, then try again.');
+    return;
+  }
+  const params = new URLSearchParams({
+    client_id: WHOP_CONFIG.clientId,
+    redirect_uri: WHOP_CONFIG.redirectUri,
+    response_type: 'code',
+    scope: 'openid profile email',
+    state: Math.random().toString(36).slice(2)
+  });
+  location.href = WHOP_CONFIG.authorizeUrl + '?' + params.toString();
+}
+
+function whopUpgradeUrl() {
+  return WHOP_CONFIG.storeUrl || '';
+}
+
+function handleUpgradeClick() {
+  const url = whopUpgradeUrl();
+  if (url) {
+    window.open(url, '_blank', 'noopener');
+    return;
+  }
+  toast('Whop store link not set yet.', 'Add your checkout URL in app.js → WHOP_CONFIG.storeUrl.');
+  openSheet('membership');
+}
+
+/* =====================================================================
+   2. State + storage
+   ===================================================================== */
+const STORAGE_KEY = 'clearspace.v1';
+
+function defaultSchedule() {
+  const map = {};
+  Object.keys(PRESET_SCHEDULE).forEach((id) => { map[id] = [...PRESET_SCHEDULE[id]]; });
+  return map;
+}
+
+function defaultState() {
+  return {
+    version: 1,
+    previewTier: 'free',
+    view: 'today',
+    quickWin: false,
+    disabledSpaces: [],
+    checks: {},
+    dayColors: { ...PRESET_DAY_COLORS },
+    spaceColors: {},
+    schedule: defaultSchedule(),
+    customSpaces: [],
+    deepClean: [],
+    projects: [],
+    completedProjects: [],
+    music: { url: '', provider: '' },
+    meta: { lastDaily: '', lastWeekly: '' },
+    skips: {},
+    rollover: null
+  };
+}
+
+let state = defaultState();
+const memory = { celebrated: new Set(), openDetails: new Set() };
+
+function mergeState(base, saved) {
+  const next = { ...base, ...saved };
+  next.dayColors = { ...base.dayColors, ...(saved.dayColors || {}) };
+  next.schedule = { ...base.schedule, ...(saved.schedule || {}) };
+  next.music = { ...base.music, ...(saved.music || {}) };
+  next.meta = { ...base.meta, ...(saved.meta || {}) };
+  next.checks = saved.checks && typeof saved.checks === 'object' ? saved.checks : {};
+  next.skips = saved.skips && typeof saved.skips === 'object' ? saved.skips : {};
+  ['disabledSpaces', 'customSpaces', 'deepClean', 'projects', 'completedProjects'].forEach((k) => {
+    if (!Array.isArray(next[k])) next[k] = base[k];
+  });
+  if (!TIERS[next.previewTier]) next.previewTier = 'free';
+  if (!['today', 'all'].includes(next.view)) next.view = 'today';
+  if (!TIER_KEYS.includes(next.previewTier)) next.previewTier = 'free';
+  return next;
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    state = mergeState(defaultState(), JSON.parse(raw));
+  } catch (err) {
+    console.warn('Saved data could not be read. Starting fresh.', err);
+    state = defaultState();
+  }
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (err) {
+    console.warn('Could not save on this device.', err);
+  }
+}
+
+function persist() {
+  saveState();
+  render();
+}
+
+/* =====================================================================
+   3. Dates, reset logic
+   ===================================================================== */
+const DAY_KEYS = DAYS.map((d) => d.key);
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+
+function dateKey(d = new Date()) {
+  return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+}
+function todayKey() { return dateKey(new Date()); }
+function tomorrowKey() { return shiftDateKey(todayKey(), 1); }
+function shiftDateKey(key, days) {
+  const [y, m, d] = key.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + days);
+  return dateKey(dt);
+}
+function todayDay() {
+  const js = new Date().getDay(); // 0 = Sunday
+  return DAY_KEYS[(js + 6) % 7];   // mon..sun
+}
+function isoWeekKey(d = new Date()) {
+  const date = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const dayNum = (date.getDay() + 6) % 7;
+  date.setDate(date.getDate() - dayNum + 3);
+  const firstThursday = new Date(date.getFullYear(), 0, 4);
+  const diff = date - firstThursday;
+  const week = 1 + Math.round(diff / (7 * 24 * 3600 * 1000));
+  return date.getFullYear() + '-W' + pad2(week);
+}
+function formatDate(d = new Date()) {
+  try {
+    return d.toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
+  } catch (e) {
+    return d.toDateString();
+  }
+}
+
+/* Automatic resets: daily tasks each new day, everything recurring each
+   new ISO week. One-off projects keep their state until you reset. */
+function runAutoResets() {
+  const today = todayKey();
+  const week = isoWeekKey();
+
+  if (state.meta.lastWeekly !== week) {
+    state.checks = {};
+    state.meta.lastWeekly = week;
+    state.meta.lastDaily = today;
+  } else if (state.meta.lastDaily !== today) {
+    Object.keys(state.checks).forEach((key) => {
+      if (key.startsWith('s:')) {
+        const [, spaceId, idx] = key.split(':');
+        const space = findSpace(spaceId);
+        const task = space && space.tasks[Number(idx)];
+        if (!task || task.cadence === 'daily') delete state.checks[key];
+      }
+    });
+    state.meta.lastDaily = today;
+  }
+
+  if (state.rollover && state.rollover.to < today && state.rollover.to !== today) {
+    state.rollover = null;
+  }
+  saveState();
+}
+
+/* =====================================================================
+   4. Spaces, tasks, colors, schedules
+   ===================================================================== */
+function standardSpaces() {
+  return STANDARD_SPACES.map((s) => ({
+    id: s.id, name: s.name, group: s.group, color: s.color,
+    tasks: s.tasks.map((t) => ({ label: t[0], cadence: t[1] })),
+    custom: false
+  }));
+}
+
+function customSpaces() {
+  return (state.customSpaces || []).map((s) => ({
+    id: s.id,
+    name: s.name,
+    group: 'extra',
+    color: s.color || 'teal',
+    tasks: (s.tasks || []).map((t) => ({ label: t.label, cadence: t.cadence || 'weekly' })),
+    custom: true
+  }));
+}
+
+function allSpaces() {
+  return [...standardSpaces(), ...customSpaces()];
+}
+
+function findSpace(id) {
+  return allSpaces().find((s) => s.id === id) || null;
+}
+
+function isSpaceEnabled(id) {
+  if (!isPro()) return true; // Free always shows all 18
+  return !state.disabledSpaces.includes(id);
+}
+
+function visibleSpaces() {
+  if (!isPro()) {
+    return standardSpaces(); // Free: all 18, always
+  }
+  const pool = isUnlimited() ? allSpaces() : standardSpaces();
+  return pool.filter((s) => isSpaceEnabled(s.id));
+}
+
+function scheduleFor(spaceId) {
+  if (!isPro()) return [];
+  if (isUnlimited()) {
+    const days = state.schedule[spaceId];
+    return Array.isArray(days) ? days : [];
+  }
+  return PRESET_SCHEDULE[spaceId] ? [...PRESET_SCHEDULE[spaceId]] : [];
+}
+
+function dayColorKey(day) {
+  if (!isPro()) return 'white';
+  if (isUnlimited()) return state.dayColors[day] || PRESET_DAY_COLORS[day] || 'white';
+  return PRESET_DAY_COLORS[day] || 'white';
+}
+function dayColorHex(day) {
+  const key = dayColorKey(day);
+  return (COLORS[key] && COLORS[key].hex) || '#DED7C9';
+}
+function spaceColorKey(space) {
+  if (!isPro()) return 'white';
+  if (isUnlimited()) return state.spaceColors[space.id] || space.color || 'slate';
+  return space.color || 'slate';
+}
+function spaceColorHex(space) {
+  const key = spaceColorKey(space);
+  return (COLORS[key] && COLORS[key].hex) || '#B9B1A3';
+}
+function dayNames(days = []) {
+  return DAYS.filter((d) => days.includes(d.key)).map((d) => d.short).join(', ');
+}
+
+function todaySpaces() {
+  const day = todayDay();
+  return visibleSpaces().filter((s) => scheduleFor(s.id).includes(day));
+}
+
+function taskKey(spaceId, index) { return 's:' + spaceId + ':' + index; }
+function deepKey(id) { return 'd:' + id; }
+
+function deepCleanList() {
+  return isUnlimited() ? (state.deepClean || []) : [];
+}
+function projectList() {
+  return isUnlimited() ? (state.projects || []) : [];
+}
+
+/* =====================================================================
+   5. Progress model
+   ===================================================================== */
+function todayModel() {
+  const day = todayDay();
+  const today = todayKey();
+  const entries = [];
+  const seen = new Set();
+
+  const push = (entry) => {
+    if (seen.has(entry.key)) return;
+    seen.add(entry.key);
+    entries.push(entry);
+  };
+
+  todaySpaces().forEach((space) => {
+    const color = spaceColorHex(space);
+    space.tasks.forEach((task, index) => {
+      const key = taskKey(space.id, index);
+      push({
+        type: 'task', key, spaceId: space.id, index,
+        label: task.label, cadence: task.cadence,
+        color, spaceName: space.name,
+        checked: !!state.checks[key]
+      });
+    });
+  });
+
+  /* Rolled-forward tasks from yesterday */
+  if (state.rollover && state.rollover.to === today && Array.isArray(state.rollover.items)) {
+    state.rollover.items.forEach((item) => {
+      if (item.type === 'deep') {
+        const deep = (state.deepClean || []).find((d) => d.id === item.id);
+        if (!deep) return;
+        push({
+          type: 'deep', key: deepKey(deep.id), id: deep.id,
+          label: deep.name, cadence: 'rolled forward',
+          color: colorOf(deep.color), spaceName: 'Deep cleaning',
+          checked: !!state.checks[deepKey(deep.id)]
+        });
+      } else if (item.type === 'project') {
+        const project = (state.projects || []).find((p) => p.id === item.id);
+        if (!project) return;
+        push({
+          type: 'project', key: 'p:' + project.id, id: project.id,
+          label: project.name, cadence: 'rolled forward',
+          color: colorOf(project.color), spaceName: 'Special project',
+          checked: !!project.done
+        });
+      } else {
+        const space = findSpace(item.spaceId);
+        if (!space || !space.tasks[item.index]) return;
+        const task = space.tasks[item.index];
+        push({
+          type: 'task', key: taskKey(space.id, item.index), spaceId: space.id, index: item.index,
+          label: task.label, cadence: task.cadence,
+          color: spaceColorHex(space), spaceName: space.name,
+          checked: !!state.checks[taskKey(space.id, item.index)]
+        });
+      }
+    });
+  }
+
+  /* Deep cleaning tasks scheduled today */
+  (state.deepClean || []).forEach((deep) => {
+    if (!isUnlimited() || !Array.isArray(deep.days) || !deep.days.includes(day)) return;
+    const key = deepKey(deep.id);
+    push({
+      type: 'deep', key, id: deep.id,
+      label: deep.name, cadence: 'deep clean',
+      color: colorOf(deep.color), spaceName: 'Deep cleaning',
+      checked: !!state.checks[key]
+    });
+  });
+
+  /* Special projects scheduled today */
+  (state.projects || []).forEach((project) => {
+    if (!isUnlimited() || !Array.isArray(project.days) || !project.days.includes(day)) return;
+    push({
+      type: 'project', key: 'p:' + project.id, id: project.id,
+      label: project.name, cadence: 'special project',
+      color: colorOf(project.color), spaceName: 'Special project',
+      checked: !!project.done
+    });
+  });
+
+  return entries;
+}
+
+function colorOf(key) {
+  return (COLORS[key] && COLORS[key].hex) || (COLORS.slate && COLORS.slate.hex) || '#B9B1A3';
+}
+
+function progressOf(entries) {
+  const total = entries.length;
+  const done = entries.filter((e) => e.checked).length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+  return { total, done, pct, left: total - done };
+}
+
+function quickWinPicks() {
+  const entries = todayModel().filter((e) => e.type === 'task' || e.type === 'deep' || e.type === 'project');
+  if (!entries.length) return [];
+  const bySpace = new Map();
+  entries.forEach((e) => {
+    const key = e.spaceId || e.id;
+    if (!bySpace.has(key)) bySpace.set(key, []);
+    bySpace.get(key).push(e);
+  });
+  const picks = [];
+  const used = new Set();
+  const pickFrom = (list) => {
+    /* Stable order: the three picks must not change while you tick them. */
+    const sorted = [...list].sort((a, b) => a.label.length - b.label.length);
+    for (const item of sorted) {
+      if (used.has(item.key)) continue;
+      picks.push(item);
+      used.add(item.key);
+      return true;
+    }
+    return false;
+  };
+  bySpace.forEach((list) => { if (picks.length < 3) pickFrom(list); });
+  while (picks.length < 3) {
+    const remaining = entries.filter((e) => !used.has(e.key)).sort((a, b) => a.label.length - b.label.length);
+    if (!remaining.length) break;
+    const next = remaining[0];
+    picks.push(next);
+    used.add(next.key);
+  }
+  return picks.slice(0, 3);
+}
+
+/* =====================================================================
+   6. Rendering helpers
+   ===================================================================== */
+const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (c) => (
+  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+));
+
+const ICON = {
+  gear: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.56V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.56V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.56 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>',
+  lock: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="4.5" y="10.5" width="15" height="10" rx="2.4"/><path d="M8 10.5V7.8a4 4 0 0 1 8 0v2.7"/></svg>',
+  note: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>',
+  close: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  plus: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  timer: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4.2l2.6 1.6M9 2.8h6"/></svg>'
+};
+
+const upgradeBadgeHTML = (label) =>
+  `<button type="button" class="upgrade-badge" data-action="upgrade"><span class="spark" aria-hidden="true">✦</span>${esc(label || 'Upgrade on Whop')}</button>`;
+
+function toast(title, detail) {
+  const root = document.getElementById('toast-root');
+  if (!root) return;
+  while (root.children.length >= 2) root.removeChild(root.firstElementChild);
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<span>${esc(title)}${detail ? ' <b>' + esc(detail) + '</b>' : ''}</span>`;
+  root.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('hide');
+    setTimeout(() => el.remove(), 240);
+  }, 3400);
+}
+
+function confetti(count = 34) {
+  if (!isPro() || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const root = document.getElementById('confetti-root');
+  if (!root) return;
+  const palette = ['#E9B949', '#4F86C6', '#5C9E6B', '#8C72B8', '#DD8A45', '#CF6B60', '#1C1915', '#DED7C9'];
+  for (let i = 0; i < count; i += 1) {
+    const piece = document.createElement('span');
+    piece.className = 'confetti-piece';
+    piece.style.left = Math.random() * 100 + '%';
+    piece.style.background = palette[i % palette.length];
+    piece.style.animationDuration = (1.6 + Math.random() * 1.4) + 's';
+    piece.style.animationDelay = (Math.random() * 0.25) + 's';
+    piece.style.setProperty('--drift', (Math.random() * 160 - 80) + 'px');
+    piece.style.setProperty('--spin', (360 + Math.random() * 720) + 'deg');
+    piece.style.width = (5 + Math.random() * 6) + 'px';
+    piece.style.height = (8 + Math.random() * 8) + 'px';
+    root.appendChild(piece);
+    setTimeout(() => piece.remove(), 3400);
+  }
+}
+
+let audioCtx = null;
+function chime() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    audioCtx = audioCtx || new Ctx();
+    [0, 0.22, 0.44].forEach((offset, i) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = [660, 880, 1046][i];
+      gain.gain.setValueAtTime(0.0001, audioCtx.currentTime + offset);
+      gain.gain.exponentialRampToValueAtTime(0.14, audioCtx.currentTime + offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + offset + 0.5);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(audioCtx.currentTime + offset);
+      osc.stop(audioCtx.currentTime + offset + 0.55);
+    });
+  } catch (e) { /* audio is optional */ }
+}
+
+/* =====================================================================
+   7. Timer
+   ===================================================================== */
+const timerState = { remaining: 900, running: false, timerId: null };
+
+function timerText() {
+  return pad2(Math.floor(timerState.remaining / 60)) + ':' + pad2(timerState.remaining % 60);
+}
+
+function paintTimer() {
+  const display = document.getElementById('timer-time');
+  if (display) display.textContent = timerText();
+  const wrap = document.getElementById('timer');
+  if (wrap) wrap.classList.toggle('is-running', timerState.running);
+  const btn = document.getElementById('timer-toggle');
+  if (btn) btn.textContent = timerState.running ? 'Pause' : (timerState.remaining < 900 && timerState.remaining > 0 ? 'Resume' : 'Start');
+}
+
+function tickTimer() {
+  timerState.remaining -= 1;
+  if (timerState.remaining <= 0) {
+    timerState.remaining = 0;
+    stopTimer();
+    chime();
+    confetti(26);
+    toast('15 minutes done.', 'Put the cloth down. You did the thing.');
+  }
+  paintTimer();
+}
+
+function startTimer() {
+  if (timerState.running) return;
+  if (timerState.remaining <= 0) timerState.remaining = 900;
+  timerState.running = true;
+  timerState.timerId = setInterval(tickTimer, 1000);
+  paintTimer();
+}
+function stopTimer() {
+  timerState.running = false;
+  if (timerState.timerId) clearInterval(timerState.timerId);
+  timerState.timerId = null;
+  paintTimer();
+}
+function toggleTimer() {
+  if (!isPro()) { lockToast('The speed-clean timer'); return; }
+  if (timerState.running) stopTimer(); else startTimer();
+}
+function resetTimer() {
+  stopTimer();
+  timerState.remaining = 900;
+  paintTimer();
+}
+
+/* =====================================================================
+   8. Actions
+   ===================================================================== */
+function lockToast(feature) {
+  toast(feature + ' is locked.', 'Tap Upgrade on Whop, or preview a higher tier.');
+}
+
+function setPreviewTier(nextTier) {
+  if (!PREVIEW_ENABLED) {
+    toast('Preview is off.', 'Turn on PREVIEW_ENABLED in app.js to preview tiers.');
+    return;
+  }
+  const safe = TIERS[nextTier] ? nextTier : 'free';
+  state.previewTier = safe;
+  ACCESS.tier = safe;
+  ACCESS.source = 'preview';
+  if (!isPro()) {
+    state.quickWin = false;
+    stopTimer();
+  }
+  saveState();
+  render();
+  toast('Previewing Tier ' + (TIER_KEYS.indexOf(safe) + 1) + ' · ' + TIERS[safe].label + '.');
+}
+
+function openSheet(scrollTo) {
+  sheet.open = true;
+  sheet.scrollTarget = scrollTo || '';
+  renderSheet();
+  const panel = document.querySelector('.sheet');
+  if (panel) {
+    if (scrollTo) {
+      const target = panel.querySelector('[data-sheet-section="' + scrollTo + '"]');
+      if (target) target.scrollIntoView({ block: 'start' });
+    } else {
+      panel.scrollTop = 0;
+    }
+  }
+  document.body.style.overflow = 'hidden';
+}
+
+function closeSheet() {
+  sheet.open = false;
+  sheet.scrollTarget = '';
+  const rootEl = document.getElementById('sheet-root');
+  if (rootEl) rootEl.innerHTML = '';
+  document.body.style.overflow = '';
+}
+
+function toggleSpace(id) {
+  if (!isPro()) { lockToast('My Home Spaces'); return; }
+  const list = new Set(state.disabledSpaces);
+  if (list.has(id)) list.delete(id); else list.add(id);
+  state.disabledSpaces = [...list];
+  saveState();
+  render();
+  renderSheet();
+  const space = findSpace(id);
+  const on = !state.disabledSpaces.includes(id);
+  toast((space ? space.name : 'Space') + (on ? ' added to your home.' : ' hidden from your home.'));
+}
+
+function checkTask(spaceId, index, checked) {
+  const space = findSpace(spaceId);
+  if (!space || !space.tasks[index]) return;
+  const key = taskKey(spaceId, index);
+  if (checked) state.checks[key] = true; else delete state.checks[key];
+  saveState();
+
+  if (checked) {
+    const remaining = space.tasks.filter((_t, i) => !state.checks[taskKey(spaceId, i)]).length;
+    const dayStamp = todayKey();
+    if (remaining === 0 && !memory.celebrated.has(dayStamp + ':' + spaceId)) {
+      memory.celebrated.add(dayStamp + ':' + spaceId);
+      confetti(30);
+      toast(space.name + ' is 100% done.', pickOne(CELEBRATIONS));
+    }
+  }
+  render();
+}
+
+function checkDeep(id, checked) {
+  if (checked) state.checks[deepKey(id)] = true; else delete state.checks[deepKey(id)];
+  saveState();
+  if (checked) toast('Deep clean task done.', 'That is the kind of clean that lasts.');
+  render();
+}
+
+function checkProject(id, checked) {
+  const project = (state.projects || []).find((p) => p.id === id);
+  if (!project) return;
+  project.done = checked;
+  saveState();
+  if (checked) {
+    confetti(20);
+    toast(project.name + ' finished.', 'It will move to your log on the next reset.');
+  }
+  render();
+}
+
+function skipToday() {
+  if (!isPro()) { lockToast('Skip / Roll Forward'); return; }
+  const model = todayModel();
+  if (!model.length) { toast('Nothing scheduled today.', 'Rest is part of the plan.'); return; }
+
+  const unfinished = model.filter((e) => !e.checked);
+  if (!unfinished.length) {
+    toast('Everything is already done.', 'Nothing to roll forward. Go rest.');
+    return;
+  }
+
+  state.checks = Object.fromEntries(
+    Object.entries(state.checks).filter(([key]) => !model.some((e) => e.key === key))
+  );
+  (state.projects || []).forEach((p) => {
+    if (model.some((e) => e.type === 'project' && e.id === p.id)) p.done = false;
+  });
+  state.skips[todayKey()] = true;
+  state.rollover = {
+    from: todayKey(),
+    to: tomorrowKey(),
+    items: unfinished.map((e) => (
+      e.type === 'task'
+        ? { type: 'task', spaceId: e.spaceId, index: e.index }
+        : { type: e.type, id: e.id }
+    ))
+  };
+  state.quickWin = false;
+  saveState();
+  render();
+  toast('No guilt, no red flags.', 'Unfinished tasks rolled to tomorrow.');
+}
+
+function toggleQuickWin() {
+  if (!isPro()) { lockToast('The 15-Minute Quick Win'); return; }
+  state.quickWin = !state.quickWin;
+  if (state.quickWin && !quickWinPicks().length) {
+    state.quickWin = false;
+    toast('Nothing left for a quick win today.', 'Open All Spaces if you want more to do.');
+  }
+  saveState();
+  render();
+}
+
+function saveMusic(rawUrl) {
+  if (!isPro()) { lockToast('The music bar'); return; }
+  const raw = String(rawUrl || '').trim();
+  if (!raw) {
+    state.music = { url: '', provider: '' };
+    saveState(); render();
+    toast('Music link cleared.');
+    return;
+  }
+  const parsed = parseMusicUrl(raw);
+  if (!parsed || !parsed.embed) {
+    toast('That link cannot be embedded.', 'Use a public Spotify or YouTube Music playlist link.');
+    return;
+  }
+      state.music = { url: raw, provider: parsed.provider };
+  musicDraft = '';
+  musicFormOpen = false;
+  saveState();
+  render();
+  toast('Music bar updated.', parsed.provider === 'spotify' ? 'Spotify player ready.' : 'YouTube player ready.');
+}
+
+function parseMusicUrl(rawUrl) {
+  if (!rawUrl) return null;
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : 'https://' + rawUrl);
+  } catch (e) {
+    return null;
+  }
+  const host = url.hostname.replace(/^www\./, '').toLowerCase();
+
+  if (host === 'open.spotify.com') {
+    const match = url.pathname.match(/\/(playlist|album|track|artist|show|episode)\/([A-Za-z0-9]+)/);
+    if (!match) return null;
+    return {
+      provider: 'spotify',
+      embed: 'https://open.spotify.com/embed/' + match[1] + '/' + match[2] + '?utm_source=generator&theme=0',
+      height: 152
+    };
+  }
+  if (host === 'music.youtube.com' || host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtu.be') {
+    const list = url.searchParams.get('list');
+    const video = url.searchParams.get('v') || (host === 'youtu.be' ? url.pathname.slice(1).split('/')[0] : '');
+    if (video) return { provider: 'youtube', embed: 'https://www.youtube.com/embed/' + video + '?rel=0', height: 200 };
+    if (list) return { provider: 'youtube', embed: 'https://www.youtube.com/embed/videoseries?list=' + encodeURIComponent(list) + '&rel=0', height: 200 };
+  }
+  return null;
+}
+
+function addSpace(form) {
+  if (!isUnlimited()) { lockToast('Adding extra spaces'); return; }
+  const data = new FormData(form);
+  const name = String(data.get('name') || '').trim();
+  const color = String(data.get('color') || 'teal');
+  const days = String(data.get('days') || '').split(',').filter((d) => DAY_KEYS.includes(d));
+  const rawTasks = String(data.get('tasks') || '').split('\n').map((t) => t.trim()).filter(Boolean);
+  if (!name) { toast('Add a space name first.'); return; }
+  if (!days.length) { toast('Pick at least one day.', 'Tap the day chips under the name.'); return; }
+
+  const id = 'custom-' + Date.now().toString(36);
+  const tasks = (rawTasks.length ? rawTasks : ['Tidy and reset this space', 'Put everything back in its home'])
+    .map((label, i) => ({ label, cadence: i < 2 ? 'daily' : 'weekly' }));
+
+  state.customSpaces.push({ id, name, color, tasks, days });
+  state.schedule[id] = days;
+  state.disabledSpaces = state.disabledSpaces.filter((x) => x !== id);
+  form.reset();
+  saveState();
+  render();
+  renderSheet();
+  toast(name + ' added.', 'It sits in your Spaces list with its own tasks.');
+}
+
+function addDeepClean(form) {
+  if (!isUnlimited()) { lockToast('Deep cleaning tasks'); return; }
+  const data = new FormData(form);
+  const name = String(data.get('name') || '').trim();
+  const color = String(data.get('color') || 'slate');
+  const days = String(data.get('days') || '').split(',').filter((d) => DAY_KEYS.includes(d));
+  if (!name) { toast('Name the deep clean task first.'); return; }
+  if (!days.length) { toast('Pick at least one day.', 'Deep clean tasks need a day.'); return; }
+  state.deepClean.push({ id: 'deep-' + Date.now().toString(36), name, color, days });
+  form.reset();
+  saveState();
+  render();
+  renderSheet();
+  toast('Deep clean task added.', 'It shows on the days you picked.');
+}
+
+function addProject(form) {
+  if (!isUnlimited()) { lockToast('Special projects'); return; }
+  const data = new FormData(form);
+  const name = String(data.get('name') || '').trim();
+  const color = String(data.get('color') || 'pink');
+  const days = String(data.get('days') || '').split(',').filter((d) => DAY_KEYS.includes(d));
+  if (!name) { toast('Name the project first.'); return; }
+  if (!days.length) { toast('Pick at least one day.', 'Projects need a day to show up.'); return; }
+  state.projects.push({ id: 'proj-' + Date.now().toString(36), name, color, days, done: false });
+  form.reset();
+  saveState();
+  render();
+  renderSheet();
+  toast('Special project added.', 'One-off job. It lands in your log when you reset.');
+}
+
+function setItemColor(type, id, colorKey) {
+  if (!isUnlimited()) { lockToast('Custom colors'); return; }
+  if (!COLORS[colorKey]) return;
+  if (type === 'space') state.spaceColors[id] = colorKey;
+  if (type === 'deep') {
+    const item = state.deepClean.find((d) => d.id === id);
+    if (item) item.color = colorKey;
+  }
+  if (type === 'project') {
+    const item = state.projects.find((p) => p.id === id);
+    if (item) item.color = colorKey;
+    const logged = state.completedProjects.find((p) => p.id === id);
+    if (logged) logged.color = colorKey;
+  }
+  saveState();
+  render();
+  renderSheet();
+}
+
+function setDayColor(dayKey, colorKey) {
+  if (!isUnlimited()) { lockToast('Custom day colors'); return; }
+  if (!DAYS.some((d) => d.key === dayKey) || !COLORS[colorKey]) return;
+  state.dayColors[dayKey] = colorKey;
+  saveState();
+  render();
+  renderSheet();
+}
+
+function toggleItemDay(type, id, dayKey) {
+  if (!isUnlimited()) { lockToast('Flexible scheduling'); return; }
+  if (!DAY_KEYS.includes(dayKey)) return;
+  const toggle = (list) => (list.includes(dayKey) ? list.filter((d) => d !== dayKey) : [...list, dayKey]);
+
+  if (type === 'space') {
+    const current = Array.isArray(state.schedule[id]) ? state.schedule[id] : [];
+    state.schedule[id] = toggle(current);
+  } else if (type === 'deep') {
+    const item = state.deepClean.find((d) => d.id === id);
+    if (item) item.days = toggle(Array.isArray(item.days) ? item.days : []);
+  } else if (type === 'project') {
+    const item = state.projects.find((p) => p.id === id);
+    if (item) item.days = toggle(Array.isArray(item.days) ? item.days : []);
+  }
+  saveState();
+  render();
+  renderSheet();
+}
+
+function deleteItem(type, id) {
+  if (!isUnlimited()) { lockToast('Editing your spaces'); return; }
+  if (type === 'space') {
+    state.customSpaces = state.customSpaces.filter((s) => s.id !== id);
+    delete state.schedule[id];
+    Object.keys(state.checks).forEach((k) => { if (k.startsWith('s:' + id + ':')) delete state.checks[k]; });
+    toast('Space removed.');
+  }
+  if (type === 'deep') {
+    state.deepClean = state.deepClean.filter((d) => d.id !== id);
+    delete state.checks[deepKey(id)];
+    toast('Deep clean task removed.');
+  }
+  if (type === 'project') {
+    state.projects = state.projects.filter((p) => p.id !== id);
+    toast('Special project removed.');
+  }
+  saveState();
+  render();
+  renderSheet();
+}
+
+function resetRecurring() {
+  if (!isUnlimited()) { lockToast('Smart reset'); return; }
+  Object.keys(state.checks).forEach((key) => {
+    if (key.startsWith('s:') || key.startsWith('d:')) delete state.checks[key];
+  });
+  const finished = state.projects.filter((p) => p.done);
+  finished.forEach((p) => {
+    state.completedProjects.unshift({
+      id: p.id, name: p.name, color: p.color,
+      completedAt: new Date().toISOString()
+    });
+  });
+  state.projects = state.projects.filter((p) => !p.done);
+  state.rollover = null;
+  state.meta.lastWeekly = isoWeekKey();
+  state.meta.lastDaily = todayKey();
+  saveState();
+  render();
+  renderSheet();
+  toast('Recurring tasks reset.', finished.length
+    ? finished.length + ' completed project' + (finished.length > 1 ? 's' : '') + ' moved to your log.'
+    : 'Fresh cycle, same calm start.');
+}
+
+function clearProjectLog() {
+  if (!isUnlimited()) { lockToast('The projects log'); return; }
+  state.completedProjects = [];
+  saveState();
+  render();
+  renderSheet();
+  toast('Completed projects log cleared.');
+}
+
+function resetAllData() {
+  if (!window.confirm('Clear every saved space, task, color and check-off on this device?')) return;
+  state = defaultState();
+  if (PREVIEW_ENABLED) {
+    state.previewTier = ACCESS.tier;
+  }
+  saveState();
+  render();
+  renderSheet();
+  toast('All local data cleared.');
+}
+
+function pickOne(list) {
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+/* =====================================================================
+   9. Markup builders
+   ===================================================================== */
+function headerHTML() {
+  const current = tier();
+  return `<header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#main" aria-label="Clear Space home">
+        <span class="brand-mark" aria-hidden="true">✓</span>
+        <span class="brand-text"><strong>Clear Space</strong><small>Cleaning &amp; organization</small></span>
+      </a>
+      <div class="tier-switch" role="group" aria-label="Preview membership tier">
+        <span class="tier-switch-label">Preview</span>
+        ${TIER_KEYS.map((key) => `<button type="button" class="tier-btn ${current === key ? 'is-active' : ''}" data-action="set-tier" data-tier="${key}" aria-pressed="${current === key}">${TIERS[key].label}<span class="tier-price">${key === 'free' ? '' : TIERS[key].monthly.replace('/mo', '')}</span></button>`).join('')}
+      </div>
+      <button type="button" class="icon-btn" data-action="open-settings" aria-label="Open settings">${ICON.gear}</button>
+    </div>
+  </header>`;
+}
+
+function dayHeadHTML() {
+  const now = new Date();
+  const day = DAYS.find((d) => d.key === todayDay()) || DAYS[0];
+  const dateText = formatDate(now);
+
+  if (!isPro()) {
+    return `<section class="day-head">
+      <p class="eyebrow">Free plan · ${esc(day.label)} ${esc(dateText)}</p>
+      <h2>Your cleaning list</h2>
+      <p class="day-sub">All 18 standard spaces, ready to read. Everyday Core Spaces come first, Extra Spaces sit below.</p>
+    </section>`;
+  }
+
+  const hour = now.getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+  const spaces = state.view === 'all' ? visibleSpaces() : todaySpaces();
+  const sub = state.view === 'all'
+    ? `Everything in your home right now: ${spaces.length} space${spaces.length === 1 ? '' : 's'}.`
+    : (spaces.length
+      ? `${spaces.length} space${spaces.length === 1 ? '' : 's'} in today's focus. Do a little, not everything.`
+      : 'No spaces scheduled today. Light reset and rest.');
+
+  return `<section class="day-head">
+    <p class="eyebrow"><span class="day-dot" style="background:${dayColorHex(day.key)}"></span>${esc(day.label)} · ${esc(dateText)}</p>
+    <h2>${greeting}</h2>
+    <p class="day-sub">${esc(sub)}</p>
+  </section>`;
+}
+
+function musicBarHTML() {
+  if (!isPro()) {
+    return `<div class="music-bar music-locked">
+      <div class="locked-body">
+        <h4>Cleaning Music Bar</h4>
+        <p>Playlist player, quick launches and a 15-minute timer.</p>
+      </div>
+      ${upgradeBadgeHTML()}
+    </div>`;
+  }
+
+  const embed = state.music.url ? parseMusicUrl(state.music.url) : null;
+  return `<div class="music-bar music-bar--active">
+    <div class="music-row">
+      <div class="music-title">${ICON.note} Cleaning music <small>${state.music.provider === 'spotify' ? '· Spotify' : state.music.provider === 'youtube' ? '· YouTube' : ''}</small></div>
+      ${embed && embed.embed ? `<button type="button" class="music-link-toggle" data-action="toggle-player" aria-pressed="${playerOpen}" aria-label="${playerOpen ? 'Hide the mini player' : 'Show the mini player'}">Player ${playerOpen ? '▾' : '▸'}</button>` : ''}
+      <button type="button" class="music-link-toggle" data-action="toggle-music-form" aria-expanded="${musicFormOpen}" aria-label="Playlist link">${state.music.url ? 'Playlist' : '+ Playlist'}</button>
+      <div class="launch-chips">
+        <a class="launch-chip" href="https://open.spotify.com/" target="_blank" rel="noopener">Spotify</a>
+        <a class="launch-chip" href="https://music.apple.com/" target="_blank" rel="noopener">Apple Music</a>
+        <a class="launch-chip" href="https://music.youtube.com/" target="_blank" rel="noopener">YT Music</a>
+        <a class="launch-chip" href="https://music.amazon.com/" target="_blank" rel="noopener">Amazon</a>
+      </div>
+    </div>
+    ${musicFormOpen ? `<form class="music-form" data-form="music">
+      <input type="text" name="url" id="music-url" inputmode="url" autocomplete="off" spellcheck="false"
+        placeholder="Paste a public Spotify or YouTube Music playlist link" aria-label="Playlist link" value="${esc(musicDraft || state.music.url)}" />
+      <button type="submit" class="btn btn-small btn-soft">Embed</button>
+      ${state.music.url ? '<button type="button" class="btn btn-small" data-action="clear-music" aria-label="Remove music player">✕</button>' : ''}
+    </form>` : ''}
+    ${embed && embed.embed && playerOpen ? `<div class="music-frame"><iframe src="${esc(embed.embed)}" width="100%" height="${embed.height || 152}" loading="lazy" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" title="Cleaning playlist player" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>` : ''}
+    ${!embed && state.music.url ? '<p class="music-hint">That saved link cannot be embedded. Paste a playlist URL from open.spotify.com or music.youtube.com.</p>' : ''}
+    <div class="music-actions">
+      <button type="button" class="btn btn-primary btn-small" data-action="quickwin" aria-pressed="${state.quickWin}">15-Minute Quick Win</button>
+      <span class="spacer"></span>
+      <div class="timer" id="timer">
+        <span class="timer-time" id="timer-time">${timerText()}</span>
+        <button type="button" class="btn btn-small" id="timer-toggle" data-action="timer-toggle">${timerState.running ? 'Pause' : 'Start'}</button>
+        <button type="button" class="icon-tiny" data-action="timer-reset" aria-label="Reset timer">↺</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function progressCardHTML() {
+  const model = todayModel();
+  const progress = progressOf(model);
+  const line = progress.total === 0
+    ? 'Nothing on the list. Rest is allowed.'
+    : progress.pct === 100
+      ? pickOne(ALL_DONE_LINES)
+      : progress.done === 0
+        ? 'Start with one small task. The rest can wait.'
+        : pickOne(['Good rhythm. Keep it small.', 'Halfway thoughts are just thoughts. Keep going.', 'Look at that bar move. Nice.']);
+
+  return `<section class="progress-card" aria-label="Today's progress">
+    <div class="progress-top">
+      <div>
+        <p class="eyebrow">Today's progress</p>
+        <div class="progress-number">${progress.pct}<span>%</span></div>
+      </div>
+      <div class="progress-copy">
+        <strong>${progress.done} of ${progress.total} done</strong>
+        <small>${progress.left === 0 ? 'All clear for today' : progress.left + ' small step' + (progress.left === 1 ? '' : 's') + ' left'}</small>
+      </div>
+    </div>
+    <div class="bar" role="progressbar" aria-valuenow="${progress.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Daily completion"><i style="width:${progress.pct}%"></i></div>
+    <p class="bar-note">${esc(line)}</p>
+    <div class="action-row">
+      <button type="button" class="btn btn-small btn-soft" data-action="skip">Skip / Roll Forward</button>
+      <span class="bar-note" style="margin-left:auto">No red warnings. Ever.</span>
+    </div>
+  </section>`;
+}
+
+function viewSwitchHTML() {
+  return `<div class="view-switch" role="group" aria-label="Choose a view">
+    <button type="button" data-action="set-view" data-view="today" aria-pressed="${state.view === 'today'}">Today<small>${todaySpaces().length} space${todaySpaces().length === 1 ? '' : 's'}</small></button>
+    <button type="button" data-action="set-view" data-view="all" aria-pressed="${state.view === 'all'}">All Spaces<small>${visibleSpaces().length} space${visibleSpaces().length === 1 ? '' : 's'}</small></button>
+  </div>`;
+}
+
+function taskRowHTML(entry) {
+  const id = 'task-' + entry.key.replace(/[^a-zA-Z0-9]/g, '-');
+  const toggle = entry.type === 'task'
+    ? `data-toggle="task" data-space="${esc(entry.spaceId)}" data-index="${entry.index}"`
+    : entry.type === 'deep'
+      ? `data-toggle="deep" data-id="${esc(entry.id)}"`
+      : `data-toggle="project" data-id="${esc(entry.id)}"`;
+  return `<label class="task ${entry.checked ? 'done' : ''}" style="--space-color:${entry.color}">
+    <input class="task-input" type="checkbox" ${entry.checked ? 'checked' : ''} ${toggle} aria-labelledby="${id}" />
+    <span class="task-check" aria-hidden="true"></span>
+    <span class="task-body">
+      <span class="task-label" id="${id}">${esc(entry.label)}</span>
+      ${entry.cadence ? `<span class="task-cadence">${esc(entry.cadence)}</span>` : ''}
+    </span>
+  </label>`;
+}
+
+function spaceCardHTML(space, options = {}) {
+  const tasks = space.tasks.map((task, index) => {
+    const key = taskKey(space.id, index);
+    return {
+      type: 'task', key, spaceId: space.id, index,
+      label: task.label, cadence: task.cadence,
+      checked: isPro() && !!state.checks[key],
+      color: spaceColorHex(space)
+    };
+  });
+  const done = isPro() ? tasks.filter((t) => t.checked).length : 0;
+  const pct = tasks.length ? Math.round((done / tasks.length) * 100) : 0;
+  const days = options.showDays ? scheduleFor(space.id) : [];
+  return `<article class="space-card ${pct === 100 && tasks.length ? 'is-complete' : ''}" style="--space-color:${spaceColorHex(space)}">
+    <div class="space-head">
+      <span class="space-dot" aria-hidden="true"></span>
+      <h4 class="space-name">${esc(space.name)}</h4>
+      ${days.length ? `<span class="space-day-chips">${days.map((d) => `<span class="mini-day">${esc((DAYS.find((x) => x.key === d) || {}).short || d)}</span>`).join('')}</span>` : ''}
+      <span class="space-meta">${isPro() ? done + '/' + tasks.length : tasks.length + ' tasks'}</span>
+    </div>
+    ${isPro() ? `<div class="mini-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>` : ''}
+    <div class="tasks">${tasks.map(taskRowHTML).join('')}</div>
+  </article>`;
+}
+
+function plainSpaceHTML(space, number) {
+  return `<section class="plain-space">
+    <h4><span class="num">${pad2(number)}</span>${esc(space.name)}</h4>
+    <ul>${space.tasks.map((task) => `<li>${esc(task.label)}<span class="task-cadence">${esc(task.cadence)}</span></li>`).join('')}</ul>
+  </section>`;
+}
+
+function freeListHTML() {
+  const core = standardSpaces().filter((s) => s.group === 'core');
+  const extra = standardSpaces().filter((s) => s.group === 'extra');
+  let n = 0;
+  return `<div class="group-head"><h3>Everyday Core Spaces</h3><span class="rule"></span></div>
+  <div class="plain-group">
+    ${core.map((space) => { n += 1; return plainSpaceHTML(space, n); }).join('')}
+  </div>
+  <div class="group-head"><h3>Extra Spaces</h3><span class="rule"></span></div>
+  <div class="plain-group">
+    ${extra.map((space) => { n += 1; return plainSpaceHTML(space, n); }).join('')}
+  </div>`;
+}
+
+function freeIntroHTML() {
+  return `<div class="locked-panel" style="align-items:flex-start">
+    <span class="lock-ico" aria-hidden="true">${ICON.lock}</span>
+    <div class="locked-body">
+      <h4>Free plan: plain list, no pressure</h4>
+      <ul class="locked-list">
+        <li>All 18 spaces with basic daily and weekly tasks</li>
+        <li>Interactive check-offs, progress and My Home Spaces need Pro</li>
+        <li>Music Bar, Quick Win, custom colors and extra spaces need a higher tier</li>
+      </ul>
+    </div>
+    ${upgradeBadgeHTML()}
+  </div>`;
+}
+
+function restCardHTML() {
+  const day = DAYS.find((d) => d.key === todayDay()) || DAYS[0];
+  return `<div class="rest-card">
+    <p class="eyebrow" style="justify-content:center"><span class="day-dot" style="background:${dayColorHex(day.key)}"></span>${esc(day.label)}</p>
+    <h3>Light reset &amp; rest</h3>
+    <p>${todayDay() === 'sun' ? 'Sunday is for a slow reset. Fluff a cushion, water a plant, then stop.' : 'Nothing is scheduled today. That is a valid plan.'}</p>
+    <button type="button" class="btn btn-small" data-action="set-view" data-view="all">Open all spaces</button>
+  </div>`;
+}
+
+function quickWinHTML() {
+  const picks = quickWinPicks();
+  const progress = progressOf(picks);
+  return `<section class="progress-card">
+    <div class="progress-top">
+      <div>
+        <p class="eyebrow">15-minute quick win</p>
+        <h3 style="font-family:var(--font-display);font-size:24px;letter-spacing:-.5px">3 tiny tasks</h3>
+      </div>
+      <div class="progress-copy">
+        <strong>${progress.done} of ${progress.total}</strong>
+        <small>low-energy win</small>
+      </div>
+    </div>
+    <div class="bar" role="progressbar" aria-valuenow="${progress.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Quick win progress"><i style="width:${progress.pct}%"></i></div>
+    <p class="bar-note">${progress.pct === 100 ? 'Quick win complete. You still won today.' : 'Set the timer, do three small things, stop.'}</p>
+    <div class="tasks" style="margin-top:10px">${picks.map((pick) => taskRowHTML({ ...pick, cadence: pick.spaceName })).join('')}</div>
+    <div class="action-row">
+      <button type="button" class="btn btn-small btn-primary" data-action="quickwin">Back to today's list</button>
+    </div>
+  </section>`;
+}
+
+function rolloverListHTML() {
+  if (!state.rollover || state.rollover.to !== todayKey()) return '';
+  const items = state.rollover.items || [];
+  if (!items.length) return '';
+
+  const scheduled = new Set(todaySpaces().map((s) => s.id));
+  const rows = [];
+
+  items.forEach((item) => {
+    if (item.type === 'task') {
+      if (scheduled.has(item.spaceId)) return; // already shown in its space card
+      const space = findSpace(item.spaceId);
+      const task = space && space.tasks[item.index];
+      if (!space || !task) return;
+      const key = taskKey(space.id, item.index);
+      rows.push(taskRowHTML({
+        type: 'task', key, spaceId: space.id, index: item.index,
+        label: task.label, cadence: 'rolled forward · ' + space.name,
+        checked: !!state.checks[key], color: spaceColorHex(space)
+      }));
+    } else if (item.type === 'deep') {
+      const deep = (state.deepClean || []).find((d) => d.id === item.id);
+      if (!deep || deep.days.includes(todayDay())) return;
+      rows.push(taskRowHTML({
+        type: 'deep', key: deepKey(deep.id), id: deep.id,
+        label: deep.name, cadence: 'rolled forward · deep clean',
+        checked: !!state.checks[deepKey(deep.id)], color: colorOf(deep.color)
+      }));
+    } else if (item.type === 'project') {
+      const project = (state.projects || []).find((p) => p.id === item.id);
+      if (!project || project.days.includes(todayDay())) return;
+      rows.push(taskRowHTML({
+        type: 'project', key: 'p:' + project.id, id: project.id,
+        label: project.name, cadence: 'rolled forward · project',
+        checked: !!project.done, color: colorOf(project.color)
+      }));
+    }
+  });
+
+  if (!rows.length) return '';
+  return `<div class="rollover-card">
+    <h4>${ICON.timer} Rolled forward from yesterday</h4>
+    <p>${rows.length} gentle task${rows.length === 1 ? '' : 's'} moved here. No overdue warnings, ever.</p>
+    <div class="tasks">${rows.join('')}</div>
+  </div>`;
+}
+
+function deepProjectSectionsHTML(scheduledOnly) {
+  const day = todayDay();
+  const deep = (deepCleanList() || []).filter((d) => !scheduledOnly || d.days.includes(day));
+  const projects = (projectList() || []).filter((p) => !scheduledOnly || p.days.includes(day));
+  let html = '';
+
+  if (deep.length) {
+    html += `<div class="section-head"><h3>Deep Cleaning</h3><span class="rule"></span><small>${scheduledOnly ? 'today' : 'your list'}</small></div>
+      <div>${deep.map((item) => `<div class="item-row" style="--space-color:${colorOf(item.color)}">
+        <label class="item-main">
+          <input class="task-input" type="checkbox" ${state.checks[deepKey(item.id)] ? 'checked' : ''} data-toggle="deep" data-id="${esc(item.id)}" aria-label="${esc(item.name)}" />
+          <span class="task-check" aria-hidden="true"></span>
+          <span class="item-body">
+            <span class="item-name">${esc(item.name)}</span>
+            <span class="item-sub">${item.days.length ? esc(dayNames(item.days)) : 'No day set'}</span>
+          </span>
+        </label>
+        <div class="item-tools"><button type="button" class="icon-tiny" data-action="delete-item" data-type="deep" data-id="${esc(item.id)}" aria-label="Delete deep clean task">✕</button></div>
+      </div>`).join('')}</div>`;
+  }
+
+  if (projects.length) {
+    html += `<div class="section-head"><h3>Special Projects</h3><span class="rule"></span><small>${scheduledOnly ? 'today' : 'one-off jobs'}</small></div>
+      <div>${projects.map((item) => `<div class="item-row" style="--space-color:${colorOf(item.color)}">
+        <label class="item-main">
+          <input class="task-input" type="checkbox" ${item.done ? 'checked' : ''} data-toggle="project" data-id="${esc(item.id)}" aria-label="${esc(item.name)}" />
+          <span class="task-check" aria-hidden="true"></span>
+          <span class="item-body">
+            <span class="item-name">${esc(item.name)}</span>
+            <span class="item-sub">${item.days.length ? esc(dayNames(item.days)) : 'No day set'}</span>
+          </span>
+        </label>
+        <div class="item-tools"><button type="button" class="icon-tiny" data-action="delete-item" data-type="project" data-id="${esc(item.id)}" aria-label="Delete project">✕</button></div>
+      </div>`).join('')}</div>`;
+  }
+  return html;
+}
+
+function unlimitedBuildersHTML(scheduledOnly = true) {
+  if (!isUnlimited()) {
+    if (isPro()) {
+      return `<div class="section-head"><h3>Make it yours</h3><span class="rule"></span><small>Unlimited</small></div>
+        <div class="locked-panel">
+          <span class="lock-ico" aria-hidden="true">${ICON.lock}</span>
+          <div class="locked-body"><h4>Extra spaces, deep cleaning &amp; projects</h4><p>Custom colors, flexible days and a smart reset.</p></div>
+          ${upgradeBadgeHTML()}
+        </div>`;
+    }
+    return '';
+  }
+
+  return `<div class="section-head"><h3>Make it yours</h3><span class="rule"></span><small>Unlimited</small></div>
+    <div class="action-row" style="margin-top:0">
+      <button type="button" class="btn btn-small" data-action="open-settings" data-scroll="add-space">${ICON.plus} Add Space</button>
+      <button type="button" class="btn btn-small" data-action="open-settings" data-scroll="add-deep">${ICON.plus} Add Deep Clean Task</button>
+      <button type="button" class="btn btn-small" data-action="open-settings" data-scroll="add-project">${ICON.plus} Add Special Project</button>
+    </div>
+    ${deepProjectSectionsHTML(scheduledOnly)}
+    ${completedProjectsHTML()}`;
+}
+
+function completedProjectsHTML() {
+  const log = state.completedProjects || [];
+  if (!log.length) return '';
+  return `<div class="section-head"><h3>Completed Projects</h3><span class="rule"></span><small>${log.length} logged</small></div>
+    <div class="log-list">${log.slice(0, 8).map((p) => `<div class="log-item">
+      <span style="display:flex;align-items:center;gap:8px"><span class="mini-swatch" style="background:${colorOf(p.color)}"></span>${esc(p.name)}</span>
+      <span>${esc(shortDate(p.completedAt))}</span>
+    </div>`).join('')}</div>`;
+}
+
+function shortDate(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  try {
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  } catch (e) {
+    return '';
+  }
+}
+
+function allSpacesHTML() {
+  const spaces = visibleSpaces();
+  if (!spaces.length) {
+    return `<div class="empty-block"><strong>All spaces are switched off.</strong>Open Settings → My Home Spaces and switch on the rooms you have.</div>`;
+  }
+  const core = spaces.filter((s) => s.group === 'core');
+  const extra = spaces.filter((s) => s.group === 'extra');
+  return `${core.length ? `<div class="group-head"><h3>Everyday Core Spaces</h3><span class="rule"></span></div>
+    <div class="spaces-grid">${core.map((s) => spaceCardHTML(s, { showDays: true })).join('')}</div>` : ''}
+  ${extra.length ? `<div class="group-head"><h3>Extra Spaces</h3><span class="rule"></span></div>
+    <div class="spaces-grid">${extra.map((s) => spaceCardHTML(s, { showDays: true })).join('')}</div>` : ''}`;
+}
+
+function todaySpacesHTML() {
+  if (!isPro()) return freeListHTML();
+  const spaces = todaySpaces();
+  let html = rolloverListHTML();
+  if (!spaces.length) {
+    html += restCardHTML();
+  } else {
+    html += `<div class="group-head"><h3>Today's focus</h3><span class="rule"></span><small style="font-size:11px;color:var(--muted)">${spaces.length} space${spaces.length === 1 ? '' : 's'}</small></div>
+      <div class="spaces-grid">${spaces.map((s) => spaceCardHTML(s, { showDays: false })).join('')}</div>`;
+  }
+  html += unlimitedBuildersHTML(true);
+  return html;
+}
+
+function mainHTML() {
+  if (!isPro()) {
+    return dayHeadHTML() + freeIntroHTML() + freeListHTML();
+  }
+  if (state.view === 'today' && state.quickWin) {
+    return dayHeadHTML() + quickWinHTML();
+  }
+  return dayHeadHTML() + progressCardHTML() + viewSwitchHTML() +
+    (state.view === 'all' ? allSpacesHTML() + unlimitedBuildersHTML(false) : todaySpacesHTML());
+}
+
+function footerHTML() {
+  return `<footer class="app-footer">
+    <span>Clear Space · ${esc(TIERS[tier()].label)} tier · saved on this device</span>
+    <span class="footer-actions">
+      <button type="button" class="btn btn-small" data-action="open-settings">Settings</button>
+      <button type="button" class="btn btn-small" data-action="install-tip">Add to Home Screen</button>
+    </span>
+  </footer>`;
+}
+
+/* =====================================================================
+   10. Settings sheet
+   ===================================================================== */
+const sheet = { open: false, scrollTarget: '' };
+
+function swatchesHTML(target, selected, size) {
+  return `<div class="swatches">${COLOR_KEYS.map((key) => `<button type="button" class="swatch" style="background:${COLORS[key].hex}" data-action="pick-local-color" data-target="${esc(target)}" data-color="${key}" aria-label="${COLORS[key].name}" aria-pressed="${selected === key}" title="${COLORS[key].name}"></button>`).join('')}</div>`;
+}
+
+function itemSwatchesHTML(type, id, selected) {
+  return `<div class="ci-swatches">${COLOR_KEYS.map((key) => `<button type="button" class="swatch" style="background:${COLORS[key].hex}" data-action="set-item-color" data-type="${type}" data-id="${esc(id)}" data-color="${key}" aria-label="${COLORS[key].name}" aria-pressed="${selected === key}" title="${COLORS[key].name}"></button>`).join('')}</div>`;
+}
+
+function dayPickerHTML({ selected = [], action, type = '', id = '', target = '' }) {
+  return `<div class="day-picker">${DAYS.map((d) => {
+    const on = selected.includes(d.key);
+    const attrs = action === 'toggle-local-day'
+      ? `data-action="toggle-local-day" data-target="${esc(target)}"`
+      : `data-action="toggle-item-day" data-type="${esc(type)}" data-id="${esc(id)}"`;
+    return `<button type="button" class="day-chip" aria-pressed="${on}" ${attrs} data-day="${d.key}">
+      <span class="d-dot" style="--d-color:${dayColorHex(d.key)}"></span>${d.short}
+    </button>`;
+  }).join('')}</div>`;
+}
+
+function dayColorRowsHTML() {
+  return DAYS.map((d) => `<div class="day-color-row">
+    <span class="dc-name">${d.label}</span>
+    <div class="swatches">${COLOR_KEYS.map((key) => `<button type="button" class="swatch" style="background:${COLORS[key].hex}" data-action="set-day-color" data-day="${d.key}" data-color="${key}" aria-label="${d.label}: ${COLORS[key].name}" aria-pressed="${dayColorKey(d.key) === key}" title="${COLORS[key].name}"></button>`).join('')}</div>
+  </div>`).join('');
+}
+
+function itemColorRowHTML(type, id, name, colorKey, days, deletable) {
+  return `<div class="color-item">
+    <span class="ci-name">${esc(name)}${deletable ? '' : ''}</span>
+    ${itemSwatchesHTML(type, id, colorKey)}
+    ${deletable ? `<button type="button" class="icon-tiny" data-action="delete-item" data-type="${type}" data-id="${esc(id)}" aria-label="Remove ${esc(name)}">✕</button>` : ''}
+    <div class="ci-days">${dayPickerHTML({ selected: days, action: 'toggle-item-day', type, id })}</div>
+  </div>`;
+}
+
+function lockedStripHTML() {
+  return `<div class="lock-strip"><span>${ICON.lock} Locked on this tier.</span>${upgradeBadgeHTML()}</div>`;
+}
+
+function settingsHTML() {
+  const sourceLine = ACCESS.source === 'whop'
+    ? 'Signed in with Whop. Active membership: ' + TIERS[tier()].label + '.'
+    : ACCESS.source === 'preview'
+      ? 'Preview mode. Use the tier switcher to see each plan.'
+      : 'No active Whop membership found. Tier 1 Free is active.';
+
+  const planCards = [
+    ['free', 'Tier 1 · Free', 'Basic · always free'],
+    ['pro', 'Tier 2 · Pro', '$3.25/mo or $24.95/yr'],
+    ['unlimited', 'Tier 3 · Unlimited', '$4.00/mo or $29.95/yr']
+  ].map(([key, name, price]) => `<div class="plan-card ${tier() === key ? 'is-current' : ''}">
+    <span class="led" aria-hidden="true"></span>
+    <div>
+      <div class="plan-name">${esc(name)}</div>
+      <div class="plan-price">${esc(price)}</div>
+    </div>
+    <span class="plan-action">${tier() === key
+      ? '<span class="tag" style="font-size:10.5px;color:var(--muted);font-weight:600">Current</span>'
+      : `<button type="button" class="btn btn-small" data-action="set-tier" data-tier="${key}">Preview</button>`}</span>
+  </div>`).join('');
+
+  const homeToggles = (isUnlimited() ? allSpaces() : standardSpaces()).map((space) => {
+    const enabled = !state.disabledSpaces.includes(space.id);
+    return `<div class="toggle-row">
+      <span class="tr-name">
+        <span class="mini-swatch" style="background:${spaceColorHex(space)}"></span>
+        <span>${esc(space.name)}${space.custom ? ' <span class="tr-sub">custom</span>' : ''}</span>
+      </span>
+      <button type="button" class="switch" role="switch" aria-checked="${enabled}" aria-label="${esc(space.name)} shown in my home" data-action="toggle-space" data-id="${esc(space.id)}" ${isPro() ? '' : 'disabled'}></button>
+    </div>`;
+  }).join('');
+
+  const spaceRows = allSpaces().map((space) => itemColorRowHTML(
+    'space', space.id, space.name, spaceColorKey(space), scheduleFor(space.id), !!space.custom
+  )).join('');
+
+  const deepRows = (state.deepClean || []).map((d) => itemColorRowHTML('deep', d.id, d.name, d.color, d.days, true)).join('');
+  const projectRows = (state.projects || []).map((p) => itemColorRowHTML('project', p.id, p.name, p.color, p.days, true)).join('');
+
+  const log = state.completedProjects || [];
+  const logHTML = log.length
+    ? `<div class="log-list">${log.map((p) => `<div class="log-item">
+        <span style="display:flex;align-items:center;gap:8px"><span class="mini-swatch" style="background:${colorOf(p.color)}"></span>${esc(p.name)}</span>
+        <span>${esc(shortDate(p.completedAt))}</span>
+      </div>`).join('')}</div>
+      <button type="button" class="danger-link" style="margin-top:10px" data-action="clear-log">Clear the log</button>`
+    : `<p class="sheet-note">No completed projects yet. Finish a project, then tap Reset Recurring Tasks.</p>`;
+
+  return `<div class="sheet-backdrop" data-action="close-sheet">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div class="sheet-head">
+        <h2 id="sheet-title">Settings</h2>
+        <button type="button" class="icon-btn" data-action="close-sheet" aria-label="Close settings">${ICON.close}</button>
+      </div>
+      <div class="sheet-body">
+
+        <section class="sheet-section" data-sheet-section="membership">
+          <h3>Membership <span class="tag">${PREVIEW_ENABLED ? 'Preview' : 'Whop'}</span></h3>
+          <p class="sheet-note">${esc(sourceLine)}</p>
+          <div class="plan-grid">${planCards}</div>
+          <div class="field-row" style="margin-top:12px">
+            <button type="button" class="btn btn-small" data-action="connect-whop">Connect Whop account</button>
+            ${upgradeBadgeHTML()}
+          </div>
+          <p class="sheet-note" style="margin-top:10px">Unpaid, paused or expired memberships always fall back to Tier 1 Free.</p>
+        </section>
+
+        <section class="sheet-section ${isPro() ? '' : 'is-locked'}" data-sheet-section="home-spaces">
+          <h3>My Home Spaces <span class="tag">${isPro() ? 'Pro' : 'Locked'}</span></h3>
+          <p class="sheet-note">Switch off spaces you do not have. A switched-off space never appears on screen.</p>
+          <div class="${isPro() ? '' : 'section-preview'}">
+            <div class="toggle-list">${homeToggles}</div>
+          </div>
+          ${isPro() ? '' : lockedStripHTML('My Home Spaces')}
+        </section>
+
+        <section class="sheet-section ${isPro() ? '' : 'is-locked'}" data-sheet-section="music">
+          <h3>Cleaning music <span class="tag">${isPro() ? 'Pro' : 'Locked'}</span></h3>
+          <p class="sheet-note">Paste a public Spotify or YouTube Music playlist link to embed the player in your music bar.</p>
+          <form class="${isPro() ? '' : 'section-preview'}" data-form="music-settings">
+            <div class="field">
+              <label for="settings-music-url">Playlist link</label>
+              <input type="text" id="settings-music-url" name="url" inputmode="url" placeholder="https://open.spotify.com/playlist/…" value="${esc(state.music.url)}" />
+            </div>
+            <div class="field-row">
+              <button type="submit" class="btn btn-small btn-primary">Save link</button>
+              ${state.music.url ? '<button type="button" class="btn btn-small" data-action="clear-music">Remove player</button>' : ''}
+            </div>
+          </form>
+          ${isPro() ? '' : lockedStripHTML('The Music Bar')}
+        </section>
+
+        <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="add-space">
+          <h3>Add Extra Space <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <p class="sheet-note">Name it, color it, pick its days. It joins your unified Spaces list.</p>
+          <form class="${isUnlimited() ? '' : 'section-preview'}" data-form="add-space">
+            <div class="field">
+              <label for="new-space-name">Space name</label>
+              <input type="text" id="new-space-name" name="name" maxlength="40" placeholder="Home Office, Basement, Craft Corner…" />
+            </div>
+            <div class="field">
+              <label>Color</label>
+              <input type="hidden" name="color" id="new-space-color" value="teal" />
+              ${swatchesHTML('new-space-color', 'teal')}
+            </div>
+            <div class="field">
+              <label for="new-space-tasks">Tasks (one per line)</label>
+              <textarea id="new-space-tasks" name="tasks" placeholder="Clear the desk&#10;Sort the paper pile&#10;Wipe the screen"></textarea>
+            </div>
+            <div class="field">
+              <label>Days</label>
+              <input type="hidden" name="days" id="new-space-days" value="" />
+              ${dayPickerHTML({ selected: [], action: 'toggle-local-day', target: 'new-space-days' })}
+            </div>
+            <button type="submit" class="btn btn-small btn-primary" ${isUnlimited() ? '' : 'disabled'}>Add space</button>
+          </form>
+          ${isUnlimited() ? '' : lockedStripHTML('Adding extra spaces')}
+        </section>
+
+        <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="add-deep">
+          <h3>Add Deep Clean Task <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <form class="${isUnlimited() ? '' : 'section-preview'}" data-form="add-deep">
+            <div class="field">
+              <label for="new-deep-name">Task name</label>
+              <input type="text" id="new-deep-name" name="name" maxlength="60" placeholder="Wash the windows, degrease the oven…" />
+            </div>
+            <div class="field">
+              <label>Color tag</label>
+              <input type="hidden" name="color" id="new-deep-color" value="slate" />
+              ${swatchesHTML('new-deep-color', 'slate')}
+            </div>
+            <div class="field">
+              <label>Days</label>
+              <input type="hidden" name="days" id="new-deep-days" value="" />
+              ${dayPickerHTML({ selected: [], action: 'toggle-local-day', target: 'new-deep-days' })}
+            </div>
+            <button type="submit" class="btn btn-small btn-primary" ${isUnlimited() ? '' : 'disabled'}>Add deep clean task</button>
+          </form>
+          ${isUnlimited() ? '' : lockedStripHTML('Deep cleaning tasks')}
+        </section>
+
+        <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="add-project">
+          <h3>Add Special Project <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <form class="${isUnlimited() ? '' : 'section-preview'}" data-form="add-project">
+            <div class="field">
+              <label for="new-project-name">Project name</label>
+              <input type="text" id="new-project-name" name="name" maxlength="60" placeholder="Declutter the garage, paint the hallway…" />
+            </div>
+            <div class="field">
+              <label>Color tag</label>
+              <input type="hidden" name="color" id="new-project-color" value="pink" />
+              ${swatchesHTML('new-project-color', 'pink')}
+            </div>
+            <div class="field">
+              <label>Days</label>
+              <input type="hidden" name="days" id="new-project-days" value="" />
+              ${dayPickerHTML({ selected: [], action: 'toggle-local-day', target: 'new-project-days' })}
+            </div>
+            <button type="submit" class="btn btn-small btn-primary" ${isUnlimited() ? '' : 'disabled'}>Add special project</button>
+          </form>
+          ${isUnlimited() ? '' : lockedStripHTML('Special projects')}
+        </section>
+
+        <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="colors">
+          <h3>Colors &amp; schedule <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <p class="sheet-note">Every day, space, deep clean task and project can have any color, on any day. No fixed rotation.</p>
+          <div class="${isUnlimited() ? '' : 'section-preview'}">
+            <details data-detail="day-colors" ${memory.openDetails.has('day-colors') ? 'open' : ''}>
+              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Day colors</summary>
+              ${dayColorRowsHTML()}
+            </details>
+            <details data-detail="space-colors" ${memory.openDetails.has('space-colors') ? 'open' : ''}>
+              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Space colors &amp; days</summary>
+              ${spaceRows}
+            </details>
+            ${deepRows ? `<details data-detail="deep-colors" ${memory.openDetails.has('deep-colors') ? 'open' : ''}>
+              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Deep clean colors &amp; days</summary>
+              ${deepRows}
+            </details>` : ''}
+            ${projectRows ? `<details data-detail="project-colors" ${memory.openDetails.has('project-colors') ? 'open' : ''}>
+              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Project colors &amp; days</summary>
+              ${projectRows}
+            </details>` : ''}
+          </div>
+          ${isUnlimited() ? '' : lockedStripHTML('Custom colors and flexible scheduling')}
+        </section>
+
+        <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="reset">
+          <h3>Smart reset <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <p class="sheet-note">Unchecks recurring space tasks and deep cleaning tasks for the next cycle. Completed one-off projects move into your log.</p>
+          <button type="button" class="btn btn-small btn-primary" data-action="reset-recurring" ${isUnlimited() ? '' : 'disabled'}>Reset Recurring Tasks</button>
+          <div style="margin-top:12px">
+            <p class="sheet-note" style="margin-bottom:4px">Completed Projects</p>
+            ${logHTML}
+          </div>
+          ${isUnlimited() ? '' : lockedStripHTML('Smart reset')}
+        </section>
+
+        <section class="sheet-section" data-sheet-section="install">
+          <h3>Add to Home Screen</h3>
+          <p class="sheet-note"><strong>iPhone:</strong> open this page in Safari, tap Share, then "Add to Home Screen".<br /><strong>Android:</strong> open in Chrome, tap the three-dot menu, then "Install app" or "Add to Home screen".</p>
+          <button type="button" class="btn btn-small" data-action="install-app">Install app</button>
+        </section>
+
+        <section class="sheet-section" data-sheet-section="data">
+          <h3>Your data</h3>
+          <p class="sheet-note">Spaces, check-offs, colors, schedules and preferences are saved in this browser only.</p>
+          <button type="button" class="danger-link" data-action="reset-all">Clear all saved data</button>
+        </section>
+
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderSheet() {
+  const root = document.getElementById('sheet-root');
+  if (!root) return;
+  if (!sheet.open) { root.innerHTML = ''; return; }
+  const previous = root.querySelector('.sheet');
+  const scrollTop = previous ? previous.scrollTop : 0;
+  root.querySelectorAll('details[data-detail]').forEach((el) => {
+    if (el.open) memory.openDetails.add(el.dataset.detail);
+    else memory.openDetails.delete(el.dataset.detail);
+  });
+  root.innerHTML = settingsHTML();
+  const panel = root.querySelector('.sheet');
+  if (panel) panel.scrollTop = scrollTop;
+}
+
+/* =====================================================================
+   11. Render root
+   ===================================================================== */
+let musicDraft = '';
+let musicFormOpen = false;
+let playerOpen = window.innerWidth >= 700;
+
+function render() {
+  document.body.dataset.tier = tier();
+  const root = document.getElementById('root');
+  if (!root) return;
+  root.innerHTML = headerHTML() + '<div class="shell">' + musicBarHTML() +
+    '<main id="main" tabindex="-1">' + mainHTML() + '</main>' + footerHTML() + '</div>';
+  paintTimer();
+  syncHeaderHeight();
+  if (sheet.open) renderSheet();
+}
+
+function syncHeaderHeight() {
+  const header = document.querySelector('.topbar');
+  if (!header) return;
+  document.documentElement.style.setProperty('--topbar-h', header.offsetHeight + 'px');
+}
+
+window.addEventListener('resize', syncHeaderHeight);
+
+/* =====================================================================
+   12. Events
+   ===================================================================== */
+document.addEventListener('click', (event) => {
+  const target = event.target.closest('[data-action]');
+  if (!target) return;
+  const action = target.dataset.action;
+
+  if (action === 'close-sheet') {
+    if (target.classList.contains('sheet-backdrop') && event.target !== target) return;
+    closeSheet();
+    return;
+  }
+
+  switch (action) {
+    case 'set-tier': setPreviewTier(target.dataset.tier); break;
+    case 'open-settings': openSheet(target.dataset.scroll); break;
+    case 'upgrade': handleUpgradeClick(); break;
+    case 'connect-whop': startWhopLogin(); break;
+    case 'set-view':
+      if (!isPro()) { lockToast('The All Spaces view'); return; }
+      state.view = target.dataset.view === 'all' ? 'all' : 'today';
+      persist();
+      break;
+    case 'quickwin': toggleQuickWin(); break;
+    case 'skip': skipToday(); break;
+    case 'timer-toggle': toggleTimer(); break;
+    case 'timer-reset': resetTimer(); break;
+    case 'toggle-music-form': musicFormOpen = !musicFormOpen; render(); break;
+    case 'toggle-player': playerOpen = !playerOpen; render(); break;
+    case 'clear-music':
+      if (!isPro()) { lockToast('The music bar'); return; }
+      state.music = { url: '', provider: '' };
+      musicDraft = '';
+      saveState(); render(); renderSheet();
+      break;
+    case 'toggle-space': toggleSpace(target.dataset.id); break;
+    case 'delete-item': deleteItem(target.dataset.type, target.dataset.id); break;
+    case 'set-item-color': setItemColor(target.dataset.type, target.dataset.id, target.dataset.color); break;
+    case 'set-day-color': setDayColor(target.dataset.day, target.dataset.color); break;
+    case 'toggle-item-day': toggleItemDay(target.dataset.type, target.dataset.id, target.dataset.day); break;
+    case 'pick-local-color': {
+      const hidden = document.getElementById(target.dataset.target);
+      if (hidden) hidden.value = target.dataset.color;
+      const group = target.parentElement;
+      if (group) group.querySelectorAll('.swatch').forEach((el) => el.setAttribute('aria-pressed', String(el === target)));
+      break;
+    }
+    case 'toggle-local-day': {
+      const hidden = document.getElementById(target.dataset.target);
+      if (!hidden) break;
+      const current = hidden.value ? hidden.value.split(',') : [];
+      const day = target.dataset.day;
+      const next = current.includes(day) ? current.filter((d) => d !== day) : [...current, day];
+      hidden.value = next.join(',');
+      target.setAttribute('aria-pressed', String(!current.includes(day)));
+      break;
+    }
+    case 'reset-recurring': resetRecurring(); break;
+    case 'clear-log': clearProjectLog(); break;
+    case 'reset-all': resetAllData(); break;
+    case 'install-app': promptInstall(); break;
+    case 'install-tip':
+      openSheet('install');
+      toast('Add Clear Space to your home screen.', 'Settings shows the iPhone and Android steps.');
+      break;
+    default: break;
+  }
+});
+
+document.addEventListener('change', (event) => {
+  const input = event.target.closest('input[data-toggle]');
+  if (!input) return;
+  const type = input.dataset.toggle;
+  if (type === 'task') checkTask(input.dataset.space, Number(input.dataset.index), input.checked);
+  if (type === 'deep') checkDeep(input.dataset.id, input.checked);
+  if (type === 'project') checkProject(input.dataset.id, input.checked);
+});
+
+document.addEventListener('input', (event) => {
+  if (event.target && event.target.id === 'music-url') musicDraft = event.target.value;
+});
+
+document.addEventListener('submit', (event) => {
+  const form = event.target.closest('form[data-form]');
+  if (!form) return;
+  event.preventDefault();
+  const kind = form.dataset.form;
+  const data = new FormData(form);
+  if (kind === 'music' || kind === 'music-settings') {
+    saveMusic(data.get('url'));
+  } else if (kind === 'add-space') {
+    addSpace(form);
+  } else if (kind === 'add-deep') {
+    addDeepClean(form);
+  } else if (kind === 'add-project') {
+    addProject(form);
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && sheet.open) closeSheet();
+});
+
+/* PWA install prompt */
+let deferredPrompt = null;
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  deferredPrompt = event;
+});
+async function promptInstall() {
+  if (deferredPrompt) {
+    deferredPrompt.prompt();
+    try { await deferredPrompt.userChoice; } catch (e) { /* ignore */ }
+    deferredPrompt = null;
+    return;
+  }
+  toast('Use your browser menu.', 'iPhone: Share → Add to Home Screen. Android: menu → Install app.');
+}
+
+/* =====================================================================
+   13. Boot
+   ===================================================================== */
+function boot() {
+  loadState();
+
+  const params = new URLSearchParams(location.search);
+  const previewParam = params.get('tier');
+  if (PREVIEW_ENABLED && previewParam && TIERS[previewParam]) {
+    state.previewTier = previewParam;
+    state.view = previewParam === 'free' ? 'today' : state.view;
+  }
+
+  if (PREVIEW_ENABLED) {
+    ACCESS.tier = state.previewTier;
+    ACCESS.source = 'preview';
+  } else {
+    ACCESS.tier = 'free';
+    ACCESS.source = 'fallback';
+  }
+
+  runAutoResets();
+  render();
+
+  if (!PREVIEW_ENABLED) {
+    document.body.dataset.tier = 'free';
+    resolveWhopAccess().then(() => {
+      render();
+    });
+  } else if (whopSessionToken()) {
+    /* A real session exists; reconcile it when the preview is off. */
+  }
+
+  if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Service worker not registered.', err));
+    });
+  }
+}
+
+boot();
