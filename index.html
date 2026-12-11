@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Clear Space — Cleaning &amp; Home Organization</title>
+<meta name="description" content="A calm, mobile-first cleaning and home organization app. 18 spaces, gentle routines, and a 15-minute quick win." />
+<meta name="theme-color" content="#F6F3ED" />
+<meta name="color-scheme" content="light" />
+
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png" />
+<link rel="icon" href="icons/icon-512.png" sizes="512x512" type="image/png" />
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+
+<!-- iOS "Add to Home Screen" -->
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<meta name="apple-mobile-web-app-title" content="Clear Space" />
+
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body data-tier="free">
+<a class="skip-link" href="#main">Skip to tasks</a>
+<div id="root"></div>
+<div id="sheet-root"></div>
+<div id="toast-root" aria-live="polite" aria-atomic="true"></div>
+<div id="confetti-root" aria-hidden="true"></div>
+<noscript>
+  <p style="padding:24px;font-family:system-ui">Clear Space needs JavaScript to show your spaces and tasks.</p>
+</noscript>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
