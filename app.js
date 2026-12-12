@@ -43,6 +43,34 @@ const WHOP_CONFIG = {
    force real Whop membership checks only. */
 const PREVIEW_ENABLED = true;
 
+/* Owner unlock. Open the app once with ?owner=<code>. Change this code. */
+const OWNER_CODE = 'clearspace-owner';
+const OWNER_KEY = 'clearspace.owner';
+
+function ownerOn() {
+  try { return localStorage.getItem(OWNER_KEY) === '1'; } catch (e) { return false; }
+}
+
+function setOwnerFlag(on) {
+  try {
+    if (on) localStorage.setItem(OWNER_KEY, '1');
+    else localStorage.removeItem(OWNER_KEY);
+  } catch (e) { /* private mode */ }
+}
+
+/* A wrong or missing ?owner= value does nothing at all. */
+function applyOwnerParam() {
+  const params = new URLSearchParams(location.search);
+  if (!params.has('owner') || params.get('owner') !== OWNER_CODE) return false;
+  setOwnerFlag(true);
+  params.delete('owner');
+  const qs = params.toString();
+  history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+  state.previewTier = 'unlimited';
+  saveState();
+  return true;
+}
+
 const TIERS = {
   free:      { key: 'free',      label: 'Free',      sub: 'Basic',     monthly: 'Free',    yearly: 'Free',     rank: 0 },
   pro:       { key: 'pro',       label: 'Pro',       sub: 'Pro',       monthly: '$3.25/mo', yearly: '$24.95/yr', rank: 1 },
@@ -126,6 +154,12 @@ async function fetchWhopMemberships(token) {
 
 /* Real membership check. Any failure → Tier 1 Free. */
 async function resolveWhopAccess() {
+  if (ownerOn()) {
+    ACCESS.source = 'owner';
+    ACCESS.checkedAt = Date.now();
+    render();
+    return ACCESS;
+  }
   const token = whopSessionToken();
   if (!token) {
     applyAccess('free', 'fallback', null);
@@ -149,6 +183,13 @@ async function resolveWhopAccess() {
 
 function applyAccess(nextTier, source, membership) {
   const safeTier = TIERS[nextTier] ? nextTier : 'free';
+  if (ownerOn()) { // owner mode ignores every Whop result
+    ACCESS.source = 'owner';
+    ACCESS.membership = membership || null;
+    ACCESS.checkedAt = Date.now();
+    render();
+    return;
+  }
   ACCESS.tier = PREVIEW_ENABLED ? ACCESS.tier : safeTier; // preview value is set by setPreviewTier
   if (!PREVIEW_ENABLED) {
     ACCESS.source = source;
@@ -690,14 +731,14 @@ function lockToast(feature) {
 }
 
 function setPreviewTier(nextTier) {
-  if (!PREVIEW_ENABLED) {
+  if (!PREVIEW_ENABLED && !ownerOn()) {
     toast('Preview is off.', 'Turn on PREVIEW_ENABLED in app.js to preview tiers.');
     return;
   }
   const safe = TIERS[nextTier] ? nextTier : 'free';
   state.previewTier = safe;
   ACCESS.tier = safe;
-  ACCESS.source = 'preview';
+  ACCESS.source = ownerOn() ? 'owner' : 'preview';
   if (!isPro()) {
     state.quickWin = false;
     stopTimer();
@@ -705,6 +746,20 @@ function setPreviewTier(nextTier) {
   saveState();
   render();
   toast('Previewing Tier ' + (TIER_KEYS.indexOf(safe) + 1) + ' · ' + TIERS[safe].label + '.');
+}
+
+function turnOffOwner() {
+  setOwnerFlag(false);
+  state.previewTier = 'free';
+  ACCESS.tier = 'free';
+  ACCESS.source = 'fallback';
+  ACCESS.membership = null;
+  state.quickWin = false;
+  stopTimer();
+  saveState();
+  render();
+  toast('Owner mode off.', 'The app uses the normal tier rules again.');
+  if (!PREVIEW_ENABLED) resolveWhopAccess();
 }
 
 function openSheet(scrollTo) {
@@ -1515,11 +1570,13 @@ function lockedStripHTML() {
 }
 
 function settingsHTML() {
-  const sourceLine = ACCESS.source === 'whop'
-    ? 'Signed in with Whop. Active membership: ' + TIERS[tier()].label + '.'
-    : ACCESS.source === 'preview'
-      ? 'Preview mode. Use the tier switcher to see each plan.'
-      : 'No active Whop membership found. Tier 1 Free is active.';
+  const sourceLine = ownerOn()
+    ? 'Owner mode. Tap a tier to test it. Tap the Owner badge to turn it off.'
+    : ACCESS.source === 'whop'
+      ? 'Signed in with Whop. Active membership: ' + TIERS[tier()].label + '.'
+      : ACCESS.source === 'preview'
+        ? 'Preview mode. Use the tier switcher to see each plan.'
+        : 'No active Whop membership found. Tier 1 Free is active.';
 
   const planCards = [
     ['free', 'Tier 1 · Free', 'Basic · always free'],
@@ -1572,7 +1629,7 @@ function settingsHTML() {
       <div class="sheet-body">
 
         <section class="sheet-section" data-sheet-section="membership">
-          <h3>Membership <span class="tag">${PREVIEW_ENABLED ? 'Preview' : 'Whop'}</span></h3>
+          <h3>Membership <span class="tag">${PREVIEW_ENABLED ? 'Preview' : 'Whop'}</span>${ownerOn() ? `<button type="button" class="tag" data-action="owner-off" style="margin-left:8px;background:var(--ink);color:var(--surface);border:0;cursor:pointer;font-family:inherit" aria-label="Turn off owner mode" title="Turn off owner mode">Owner ✕</button>` : ''}</h3>
           <p class="sheet-note">${esc(sourceLine)}</p>
           <div class="plan-grid">${planCards}</div>
           <div class="field-row" style="margin-top:12px">
@@ -1787,6 +1844,7 @@ document.addEventListener('click', (event) => {
 
   switch (action) {
     case 'set-tier': setPreviewTier(target.dataset.tier); break;
+    case 'owner-off': turnOffOwner(); break;
     case 'open-settings': openSheet(target.dataset.scroll); break;
     case 'upgrade': handleUpgradeClick(); break;
     case 'connect-whop': startWhopLogin(); break;
@@ -1897,16 +1955,18 @@ async function promptInstall() {
 function boot() {
   loadState();
 
+  const ownerStarted = applyOwnerParam();
+
   const params = new URLSearchParams(location.search);
   const previewParam = params.get('tier');
-  if (PREVIEW_ENABLED && previewParam && TIERS[previewParam]) {
+  if ((PREVIEW_ENABLED || ownerOn()) && previewParam && TIERS[previewParam]) {
     state.previewTier = previewParam;
     state.view = previewParam === 'free' ? 'today' : state.view;
   }
 
-  if (PREVIEW_ENABLED) {
+  if (PREVIEW_ENABLED || ownerOn()) {
     ACCESS.tier = state.previewTier;
-    ACCESS.source = 'preview';
+    ACCESS.source = ownerOn() ? 'owner' : 'preview';
   } else {
     ACCESS.tier = 'free';
     ACCESS.source = 'fallback';
@@ -1915,7 +1975,11 @@ function boot() {
   runAutoResets();
   render();
 
-  if (!PREVIEW_ENABLED) {
+  if (ownerStarted) {
+    toast('Owner mode on.', 'Tap the tier switcher to test each tier. Tap the Owner badge in Settings to turn it off.');
+  }
+
+  if (!PREVIEW_ENABLED && !ownerOn()) {
     document.body.dataset.tier = 'free';
     resolveWhopAccess().then(() => {
       render();
