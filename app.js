@@ -882,7 +882,7 @@ function toggleQuickWin() {
 }
 
 function saveMusic(rawUrl) {
-  if (!isPro()) { lockToast('The music bar'); return; }
+  if (!isUnlimited()) { lockToast('The personal playlist'); return; }
   const raw = String(rawUrl || '').trim();
   if (!raw) {
     state.music = { url: '', provider: '' };
@@ -1160,18 +1160,36 @@ function musicBarHTML() {
     return `<div class="music-bar music-locked">
       <div class="locked-body">
         <h4>Cleaning Music Bar</h4>
-        <p>Playlist player, quick launches and a 15-minute timer.</p>
+        <p>The music bar, quick launches and the 15-minute timer are on Pro. Your own playlist is on Ultimate.</p>
       </div>
       ${upgradeBadgeHTML()}
     </div>`;
   }
 
-  const embed = state.music.url ? parseMusicUrl(state.music.url) : null;
+  /* The personal playlist is Ultimate only. Pro ignores any saved playlist. */
+  const canPlaylist = isUnlimited();
+  const embed = canPlaylist && state.music.url ? parseMusicUrl(state.music.url) : null;
+  const providerNote = canPlaylist
+    ? (state.music.provider === 'spotify' ? '· Spotify' : state.music.provider === 'youtube' ? '· YouTube' : '')
+    : '';
+  const playlistButtons = canPlaylist
+    ? `${embed && embed.embed ? `<button type="button" class="music-link-toggle" data-action="toggle-player" aria-pressed="${playerOpen}" aria-label="${playerOpen ? 'Hide the mini player' : 'Show the mini player'}">Player ${playerOpen ? '▾' : '▸'}</button>` : ''}
+      <button type="button" class="music-link-toggle" data-action="toggle-music-form" aria-expanded="${musicFormOpen}" aria-label="Playlist link">${state.music.url ? 'Playlist' : '+ Playlist'}</button>`
+    : '';
+  const playlistPanel = canPlaylist
+    ? `${musicFormOpen ? `<form class="music-form" data-form="music">
+      <input type="text" name="url" id="music-url" inputmode="url" autocomplete="off" spellcheck="false"
+        placeholder="Paste a public Spotify or YouTube Music playlist link" aria-label="Playlist link" value="${esc(musicDraft || state.music.url)}" />
+      <button type="submit" class="btn btn-small btn-soft">Embed</button>
+      ${state.music.url ? '<button type="button" class="btn btn-small" data-action="clear-music" aria-label="Remove music player">✕</button>' : ''}
+    </form>` : ''}
+    ${embed && embed.embed && playerOpen ? `<div class="music-frame"><iframe src="${esc(embed.embed)}" width="100%" height="${embed.height || 152}" loading="lazy" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" title="Cleaning playlist player" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>` : ''}
+    ${!embed && state.music.url ? '<p class="music-hint">That saved link cannot be embedded. Paste a playlist URL from open.spotify.com or music.youtube.com.</p>' : ''}`
+    : `<p class="music-upsell"><span>Your own playlist is on Ultimate.</span>${upgradeBadgeHTML()}</p>`;
   return `<div class="music-bar music-bar--active">
     <div class="music-row">
-      <div class="music-title">${ICON.note} Cleaning music <small>${state.music.provider === 'spotify' ? '· Spotify' : state.music.provider === 'youtube' ? '· YouTube' : ''}</small></div>
-      ${embed && embed.embed ? `<button type="button" class="music-link-toggle" data-action="toggle-player" aria-pressed="${playerOpen}" aria-label="${playerOpen ? 'Hide the mini player' : 'Show the mini player'}">Player ${playerOpen ? '▾' : '▸'}</button>` : ''}
-      <button type="button" class="music-link-toggle" data-action="toggle-music-form" aria-expanded="${musicFormOpen}" aria-label="Playlist link">${state.music.url ? 'Playlist' : '+ Playlist'}</button>
+      <div class="music-title">${ICON.note} Cleaning music ${providerNote ? `<small>${providerNote}</small>` : ''}</div>
+      ${playlistButtons}
       <div class="launch-chips">
         <a class="launch-chip" href="https://open.spotify.com/" target="_blank" rel="noopener">Spotify</a>
         <a class="launch-chip" href="https://music.apple.com/" target="_blank" rel="noopener">Apple Music</a>
@@ -1179,14 +1197,7 @@ function musicBarHTML() {
         <a class="launch-chip" href="https://music.amazon.com/" target="_blank" rel="noopener">Amazon</a>
       </div>
     </div>
-    ${musicFormOpen ? `<form class="music-form" data-form="music">
-      <input type="text" name="url" id="music-url" inputmode="url" autocomplete="off" spellcheck="false"
-        placeholder="Paste a public Spotify or YouTube Music playlist link" aria-label="Playlist link" value="${esc(musicDraft || state.music.url)}" />
-      <button type="submit" class="btn btn-small btn-soft">Embed</button>
-      ${state.music.url ? '<button type="button" class="btn btn-small" data-action="clear-music" aria-label="Remove music player">✕</button>' : ''}
-    </form>` : ''}
-    ${embed && embed.embed && playerOpen ? `<div class="music-frame"><iframe src="${esc(embed.embed)}" width="100%" height="${embed.height || 152}" loading="lazy" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" title="Cleaning playlist player" referrerpolicy="strict-origin-when-cross-origin"></iframe></div>` : ''}
-    ${!embed && state.music.url ? '<p class="music-hint">That saved link cannot be embedded. Paste a playlist URL from open.spotify.com or music.youtube.com.</p>' : ''}
+    ${playlistPanel}
     <div class="music-actions">
       <button type="button" class="btn btn-primary btn-small" data-action="quickwin" aria-pressed="${state.quickWin}">15-Minute Quick Win</button>
       <span class="spacer"></span>
@@ -1308,7 +1319,7 @@ function freeIntroHTML() {
       <ul class="locked-list">
         <li>All 18 spaces with basic daily and weekly tasks</li>
         <li>Interactive check-offs, progress and My Home Spaces need Pro</li>
-        <li>Music Bar, Quick Win, custom colors and extra spaces need a higher tier</li>
+        <li>Music Bar, Quick Win and the timer need Pro. Your own playlist, custom colors and extra spaces need Ultimate</li>
       </ul>
     </div>
     ${upgradeBadgeHTML()}
@@ -1648,20 +1659,20 @@ function settingsHTML() {
           ${isPro() ? '' : lockedStripHTML('My Home Spaces')}
         </section>
 
-        <section class="sheet-section ${isPro() ? '' : 'is-locked'}" data-sheet-section="music">
-          <h3>Cleaning music <span class="tag">${isPro() ? 'Pro' : 'Locked'}</span></h3>
-          <p class="sheet-note">Paste a public Spotify or YouTube Music playlist link to embed the player in your music bar.</p>
-          <form class="${isPro() ? '' : 'section-preview'}" data-form="music-settings">
+        <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="music">
+          <h3>Personal playlist <span class="tag">${isUnlimited() ? 'Ultimate' : 'Locked'}</span></h3>
+          <p class="sheet-note">Paste a public Spotify or YouTube Music playlist link to embed the player in your music bar. Your own playlist is an Ultimate feature.</p>
+          <form class="${isUnlimited() ? '' : 'section-preview'}" data-form="music-settings">
             <div class="field">
               <label for="settings-music-url">Playlist link</label>
-              <input type="text" id="settings-music-url" name="url" inputmode="url" placeholder="https://open.spotify.com/playlist/…" value="${esc(state.music.url)}" />
+              <input type="text" id="settings-music-url" name="url" inputmode="url" placeholder="https://open.spotify.com/playlist/…" value="${esc(isUnlimited() ? state.music.url : '')}" />
             </div>
             <div class="field-row">
               <button type="submit" class="btn btn-small btn-primary">Save link</button>
-              ${state.music.url ? '<button type="button" class="btn btn-small" data-action="clear-music">Remove player</button>' : ''}
+              ${isUnlimited() && state.music.url ? '<button type="button" class="btn btn-small" data-action="clear-music">Remove player</button>' : ''}
             </div>
           </form>
-          ${isPro() ? '' : lockedStripHTML('The Music Bar')}
+          ${isUnlimited() ? '' : lockedStripHTML('The personal playlist')}
         </section>
 
         <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="add-space">
@@ -1857,10 +1868,16 @@ document.addEventListener('click', (event) => {
     case 'skip': skipToday(); break;
     case 'timer-toggle': toggleTimer(); break;
     case 'timer-reset': resetTimer(); break;
-    case 'toggle-music-form': musicFormOpen = !musicFormOpen; render(); break;
-    case 'toggle-player': playerOpen = !playerOpen; render(); break;
+    case 'toggle-music-form':
+      if (!isUnlimited()) { lockToast('The personal playlist'); return; }
+      musicFormOpen = !musicFormOpen; render();
+      break;
+    case 'toggle-player':
+      if (!isUnlimited()) { lockToast('The personal playlist'); return; }
+      playerOpen = !playerOpen; render();
+      break;
     case 'clear-music':
-      if (!isPro()) { lockToast('The music bar'); return; }
+      if (!isUnlimited()) { lockToast('The personal playlist'); return; }
       state.music = { url: '', provider: '' };
       musicDraft = '';
       saveState(); render(); renderSheet();
