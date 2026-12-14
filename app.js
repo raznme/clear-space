@@ -8,6 +8,55 @@
 'use strict';
 
 /* =====================================================================
+   0. NATIVE SHELL (Capacitor) — Android & iOS
+   ---------------------------------------------------------------------
+   These helpers do nothing on the web. Inside the Capacitor app the
+   native bridge injects window.Capacitor before app.js runs.
+   ===================================================================== */
+const NATIVE_APP_SCHEME = 'com.zeonix.clearspace';
+const NATIVE_OAUTH_REDIRECT = NATIVE_APP_SCHEME + '://oauth-callback';
+const NATIVE_WEB_REDIRECT_URI = 'https://raznme.github.io/clear-space/';
+/* Whop currently allows only the web redirect URI. After you add the app
+   redirect URI in Whop, set this to true so native sign-in returns to the app. */
+const NATIVE_USE_DEEP_LINK_REDIRECT = false;
+
+const CAP_GLOBAL = (typeof window !== 'undefined' && window.Capacitor) ? window.Capacitor : null;
+const IS_NATIVE = !!(CAP_GLOBAL && typeof CAP_GLOBAL.isNativePlatform === 'function' && CAP_GLOBAL.isNativePlatform());
+
+function nativePlugin(name) {
+  try {
+    return (CAP_GLOBAL && CAP_GLOBAL.Plugins && CAP_GLOBAL.Plugins[name]) || null;
+  } catch (e) { return null; }
+}
+
+/* Open a link in the system browser (default browser app / its in-app tab). */
+function openSystemBrowser(url) {
+  if (!IS_NATIVE || !/^https?:\/\//i.test(url || '')) return false;
+  const launcher = nativePlugin('AppLauncher');
+  if (launcher && launcher.openUrl) {
+    launcher.openUrl({ url }).then((res) => {
+      if (res && res.completed === false) location.href = url;
+    }).catch(() => { location.href = url; });
+    return true;
+  }
+  /* Capacitor sends external URLs to the system browser. */
+  location.href = url;
+  return true;
+}
+
+/* Open an OAuth or checkout page in an in-app browser tab (SFSafariViewController / Custom Tabs). */
+function openInAppBrowser(url) {
+  if (!IS_NATIVE) return false;
+  const browser = nativePlugin('Browser');
+  if (browser && browser.open) {
+    browser.open({ url }).catch(() => { location.href = url; });
+    return true;
+  }
+  location.href = url;
+  return true;
+}
+
+/* =====================================================================
    1. ACCESS CONTROL — Whop membership tiers
    ---------------------------------------------------------------------
    Free is always the fallback. A user without an active, unexpired
@@ -207,12 +256,16 @@ function startWhopLogin() {
   }
   const params = new URLSearchParams({
     client_id: WHOP_CONFIG.clientId,
-    redirect_uri: WHOP_CONFIG.redirectUri,
+    redirect_uri: IS_NATIVE
+      ? (NATIVE_USE_DEEP_LINK_REDIRECT ? NATIVE_OAUTH_REDIRECT : NATIVE_WEB_REDIRECT_URI)
+      : WHOP_CONFIG.redirectUri,
     response_type: 'code',
     scope: 'openid profile email',
     state: Math.random().toString(36).slice(2)
   });
-  location.href = WHOP_CONFIG.authorizeUrl + '?' + params.toString();
+  const url = WHOP_CONFIG.authorizeUrl + '?' + params.toString();
+  if (IS_NATIVE && openInAppBrowser(url)) return;
+  location.href = url;
 }
 
 function whopUpgradeUrl() {
@@ -222,6 +275,7 @@ function whopUpgradeUrl() {
 function handleUpgradeClick() {
   const url = whopUpgradeUrl();
   if (url) {
+    if (openSystemBrowser(url)) return;
     window.open(url, '_blank', 'noopener');
     return;
   }
@@ -1978,6 +2032,20 @@ window.addEventListener('resize', syncHeaderHeight);
 /* =====================================================================
    12. Events
    ===================================================================== */
+/* Native shell: open every external link (Spotify, Apple Music, YT Music,
+   Amazon, Whop store) in the system browser. */
+document.addEventListener('click', (event) => {
+  if (!IS_NATIVE) return;
+  const link = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+  if (!link) return;
+  const href = link.getAttribute('href') || '';
+  if (!/^https?:\/\//i.test(href)) return;
+  const isExternal = link.target === '_blank' || link.hostname !== location.hostname;
+  if (!isExternal) return;
+  event.preventDefault();
+  openSystemBrowser(link.href || href);
+}, true);
+
 document.addEventListener('click', (event) => {
   const target = event.target.closest('[data-action]');
   if (!target) return;
@@ -2125,10 +2193,66 @@ async function promptInstall() {
 }
 
 /* =====================================================================
-   13. Boot
+   13. Native shell hooks (Capacitor)
+   ===================================================================== */
+function readNativeReturnUrl(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    const hash = new URLSearchParams(url.hash.replace(/^#/, ''));
+    const token = hash.get('access_token') || url.searchParams.get('access_token') || '';
+    if (token) {
+      try { sessionStorage.setItem('clearspace.whop.token', token); } catch (e) { /* private mode */ }
+      return 'token';
+    }
+    return url.searchParams.has('code') ? 'code' : '';
+  } catch (e) { return ''; }
+}
+
+/* Re-check Whop access after sign-in or when the app comes back to the front. */
+function recheckWhopAccess() {
+  if (!whopSessionToken() && PREVIEW_ENABLED) return;
+  resolveWhopAccess();
+}
+
+function handleNativeOAuthReturn(rawUrl) {
+  readNativeReturnUrl(rawUrl);
+  recheckWhopAccess();
+}
+
+/* Android back button: close the top layer inside the app first, never close the app. */
+function handleNativeBack(info) {
+  if (sheet.open) { closeSheet(); return; }
+  if (choreEditor) { choreEditor = null; render(); return; }
+  if (musicFormOpen) { musicFormOpen = false; render(); return; }
+  if (state.view === 'all') { state.view = 'today'; persist(); return; }
+  const app = nativePlugin('App');
+  if (info && info.canGoBack && app && app.goBack) { app.goBack(); return; }
+  if (app && app.minimizeApp) { app.minimizeApp().catch(() => {}); return; }
+  if (app && app.exitApp) app.exitApp();
+}
+
+let nativeShellReady = false;
+function initNativeShell() {
+  if (!IS_NATIVE || nativeShellReady) return;
+  nativeShellReady = true;
+  const app = nativePlugin('App');
+  const browser = nativePlugin('Browser');
+  if (app && app.addListener) {
+    app.addListener('backButton', handleNativeBack);
+    app.addListener('appUrlOpen', (event) => handleNativeOAuthReturn(event && event.url ? event.url : ''));
+    app.addListener('appStateChange', (state) => { if (state && state.isActive) recheckWhopAccess(); });
+  }
+  if (browser && browser.addListener) {
+    browser.addListener('browserFinished', () => recheckWhopAccess());
+  }
+}
+
+/* =====================================================================
+   14. Boot
    ===================================================================== */
 function boot() {
   loadState();
+  initNativeShell();
 
   const ownerStarted = applyOwnerParam();
 
@@ -2163,7 +2287,7 @@ function boot() {
     /* A real session exists; reconcile it when the preview is off. */
   }
 
-  if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+  if (!IS_NATIVE && 'serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Service worker not registered.', err));
     });
