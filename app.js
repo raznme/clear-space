@@ -34,7 +34,7 @@ const WHOP_CONFIG = {
   plans: {
     pro_monthly:       { id: 'plan_Kpbksdb03jTRv',     tier: 'pro',       label: 'Pro monthly',       price: '$3.25/mo'  },
     pro_yearly:        { id: 'plan_ixK3rHgnaCkPk',     tier: 'pro',       label: 'Pro yearly',        price: '$24.95/yr' },
-    unlimited_monthly: { id: 'plan_FmO6psiQi6Ms9',     tier: 'unlimited', label: 'Ultimate monthly',  price: '$4.00/mo'  },
+    unlimited_monthly: { id: 'plan_FmO6psiQi6Ms9',     tier: 'unlimited', label: 'Ultimate monthly',  price: '$4.15/mo'  },
     unlimited_yearly:  { id: 'plan_QxxyMLoY7RDwi',     tier: 'unlimited', label: 'Ultimate yearly',   price: '$29.99/yr' }
   }
 };
@@ -74,7 +74,7 @@ function applyOwnerParam() {
 const TIERS = {
   free:      { key: 'free',      label: 'Free',      sub: 'Basic',     monthly: 'Free',    yearly: 'Free',     rank: 0 },
   pro:       { key: 'pro',       label: 'Pro',       sub: 'Pro',       monthly: '$3.25/mo', yearly: '$24.95/yr', rank: 1 },
-  unlimited: { key: 'unlimited', label: 'Ultimate', sub: 'Ultimate', monthly: '$4.00/mo', yearly: '$29.99/yr', rank: 2 }
+  unlimited: { key: 'unlimited', label: 'Ultimate', sub: 'Ultimate', monthly: '$4.15/mo', yearly: '$29.99/yr', rank: 2 }
 };
 const TIER_KEYS = ['free', 'pro', 'unlimited'];
 
@@ -252,6 +252,7 @@ function defaultState() {
     spaceColors: {},
     schedule: defaultSchedule(),
     customSpaces: [],
+    customChores: {},
     deepClean: [],
     projects: [],
     completedProjects: [],
@@ -276,6 +277,7 @@ function mergeState(base, saved) {
   ['disabledSpaces', 'customSpaces', 'deepClean', 'projects', 'completedProjects'].forEach((k) => {
     if (!Array.isArray(next[k])) next[k] = base[k];
   });
+  next.customChores = (saved.customChores && typeof saved.customChores === 'object' && !Array.isArray(saved.customChores)) ? saved.customChores : {};
   if (!TIERS[next.previewTier]) next.previewTier = 'free';
   if (!['today', 'all'].includes(next.view)) next.view = 'today';
   if (!TIER_KEYS.includes(next.previewTier)) next.previewTier = 'free';
@@ -395,8 +397,41 @@ function customSpaces() {
   }));
 }
 
+/* Custom chores ("misc chores"): Ultimate only. Saved per space in
+   state.customChores = { spaceId: [{ id, label, cadence }] }. Old or odd
+   saved data is cleaned here, never trusted. */
+function choresMap() {
+  if (!state.customChores || typeof state.customChores !== 'object' || Array.isArray(state.customChores)) return {};
+  return state.customChores;
+}
+
+function choresFor(spaceId) {
+  const raw = choresMap()[spaceId];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((c) => c && typeof c === 'object' && typeof c.label === 'string' && c.label.trim())
+    .map((c, i) => ({
+      id: typeof c.id === 'string' && c.id ? c.id : 'chore-legacy-' + i,
+      label: c.label.trim(),
+      cadence: c.cadence === 'daily' ? 'daily' : 'weekly'
+    }));
+}
+
+function withChores(space) {
+  if (!isUnlimited()) return space;
+  const chores = choresFor(space.id);
+  if (!chores.length) return space;
+  return {
+    ...space,
+    tasks: [
+      ...space.tasks,
+      ...chores.map((c) => ({ label: c.label, cadence: c.cadence, custom: true, choreId: c.id }))
+    ]
+  };
+}
+
 function allSpaces() {
-  return [...standardSpaces(), ...customSpaces()];
+  return [...standardSpaces(), ...customSpaces()].map(withChores);
 }
 
 function findSpace(id) {
@@ -955,6 +990,63 @@ function addSpace(form) {
   toast(name + ' added.', 'It sits in your Spaces list with its own tasks.');
 }
 
+function saveChoreFromForm(form) {
+  if (!isUnlimited()) { lockToast('Adding your own chores'); return; }
+  const data = new FormData(form);
+  const spaceId = String(form.dataset.space || '');
+  const choreId = String(data.get('chore') || '');
+  const label = String(data.get('label') || '').trim();
+  const cadence = String(data.get('cadence') || 'weekly') === 'daily' ? 'daily' : 'weekly';
+  const space = findSpace(spaceId);
+  if (!space) { choreEditor = null; render(); toast('That space is gone.'); return; }
+  if (!label) { toast('Type the chore first.'); return; }
+  if (!state.customChores || typeof state.customChores !== 'object' || Array.isArray(state.customChores)) state.customChores = {};
+  if (!Array.isArray(state.customChores[spaceId])) state.customChores[spaceId] = [];
+  const list = state.customChores[spaceId];
+  if (choreId) {
+    const item = list.find((c) => c && c.id === choreId);
+    if (!item) { choreEditor = null; render(); toast('That chore is gone.'); return; }
+    item.label = label;
+    item.cadence = cadence;
+    toast('Chore updated.', label);
+  } else {
+    list.push({ id: 'chore-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), label, cadence });
+    toast('Chore added to ' + space.name + '.', label);
+  }
+  choreEditor = null;
+  saveState();
+  render();
+}
+
+function deleteChore(spaceId, choreId) {
+  if (!isUnlimited()) { lockToast('Adding your own chores'); return; }
+  if (!state.customChores || typeof state.customChores !== 'object' || Array.isArray(state.customChores)) return;
+  const space = findSpace(spaceId);
+  const tasks = space ? space.tasks : [];
+  const idx = tasks.findIndex((t) => t.choreId === choreId);
+  const list = Array.isArray(state.customChores[spaceId]) ? state.customChores[spaceId] : [];
+  const kept = list.filter((c) => !(c && c.id === choreId));
+  if (kept.length) state.customChores[spaceId] = kept; else delete state.customChores[spaceId];
+  if (idx >= 0) {
+    delete state.checks[taskKey(spaceId, idx)];
+    for (let i = idx + 1; i < tasks.length; i += 1) {
+      const from = taskKey(spaceId, i);
+      const to = taskKey(spaceId, i - 1);
+      if (state.checks[from]) state.checks[to] = state.checks[from]; else delete state.checks[to];
+      delete state.checks[from];
+    }
+    if (state.rollover && Array.isArray(state.rollover.items)) {
+      state.rollover.items = state.rollover.items
+        .filter((it) => !(it && it.type === 'task' && it.spaceId === spaceId && it.index === idx))
+        .map((it) => (it && it.type === 'task' && it.spaceId === spaceId && it.index > idx ? { ...it, index: it.index - 1 } : it));
+    }
+  }
+  if (choreEditor && choreEditor.spaceId === spaceId && choreEditor.choreId === choreId) choreEditor = null;
+  saveState();
+  render();
+  toast('Chore removed.');
+}
+
 function addDeepClean(form) {
   if (!isUnlimited()) { lockToast('Deep cleaning tasks'); return; }
   const data = new FormData(form);
@@ -1039,6 +1131,7 @@ function deleteItem(type, id) {
   if (!isUnlimited()) { lockToast('Editing your spaces'); return; }
   if (type === 'space') {
     state.customSpaces = state.customSpaces.filter((s) => s.id !== id);
+    if (state.customChores && typeof state.customChores === 'object') delete state.customChores[id];
     delete state.schedule[id];
     Object.keys(state.checks).forEach((k) => { if (k.startsWith('s:' + id + ':')) delete state.checks[k]; });
     toast('Space removed.');
@@ -1255,14 +1348,52 @@ function taskRowHTML(entry) {
     : entry.type === 'deep'
       ? `data-toggle="deep" data-id="${esc(entry.id)}"`
       : `data-toggle="project" data-id="${esc(entry.id)}"`;
-  return `<label class="task ${entry.checked ? 'done' : ''}" style="--space-color:${entry.color}">
+  const labelHTML = `<label class="task ${entry.checked ? 'done' : ''}" style="--space-color:${entry.color}">
     <input class="task-input" type="checkbox" ${entry.checked ? 'checked' : ''} ${toggle} aria-labelledby="${id}" />
     <span class="task-check" aria-hidden="true"></span>
     <span class="task-body">
       <span class="task-label" id="${id}">${esc(entry.label)}</span>
+      ${entry.own ? '<span class="task-own-tag">Yours</span>' : ''}
       ${entry.cadence ? `<span class="task-cadence">${esc(entry.cadence)}</span>` : ''}
     </span>
   </label>`;
+  if (!entry.own || !entry.choreId) return labelHTML;
+  return `<div class="task-own-row">
+    ${labelHTML}
+    <span class="chore-tools">
+      <button type="button" class="icon-tiny" data-action="edit-chore" data-space="${esc(entry.spaceId)}" data-id="${esc(entry.choreId)}" aria-label="Edit ${esc(entry.label)}">✎</button>
+      <button type="button" class="icon-tiny" data-action="delete-chore" data-space="${esc(entry.spaceId)}" data-id="${esc(entry.choreId)}" aria-label="Delete ${esc(entry.label)}">✕</button>
+    </span>
+  </div>`;
+}
+
+function choreFootHTML(space) {
+  const count = choresFor(space.id).length;
+  return `<div class="chore-foot">
+    <button type="button" class="chore-add" data-action="open-chore-form" data-space="${esc(space.id)}">${ICON.plus} Add a chore</button>
+    ${count ? '' : '<span class="chore-empty">No chores of your own yet.</span>'}
+  </div>`;
+}
+
+function choreFormHTML(space) {
+  if (!isUnlimited() || !choreEditor || choreEditor.spaceId !== space.id) return '';
+  const chore = choreEditor.choreId
+    ? (choresFor(space.id).find((c) => c.id === choreEditor.choreId) || null)
+    : null;
+  const label = chore ? chore.label : '';
+  const cadence = chore ? chore.cadence : 'weekly';
+  const inputId = 'chore-input-' + String(space.id).replace(/[^a-zA-Z0-9-]/g, '-');
+  return `<form class="chore-form" data-form="chore" data-space="${esc(space.id)}">
+    <input type="hidden" name="chore" value="${esc(chore ? chore.id : '')}" />
+    <input type="text" id="${esc(inputId)}" name="label" maxlength="80" required autocomplete="off"
+      placeholder="${chore ? 'Edit this chore' : 'Chore name, e.g. Water the plants'}" aria-label="Chore name" value="${esc(label)}" />
+    <select name="cadence" aria-label="How often">
+      <option value="daily" ${cadence === 'daily' ? 'selected' : ''}>Daily</option>
+      <option value="weekly" ${cadence === 'weekly' ? 'selected' : ''}>Weekly</option>
+    </select>
+    <button type="submit" class="btn btn-small btn-primary">${chore ? 'Save' : 'Add'}</button>
+    <button type="button" class="btn btn-small" data-action="close-chore-form">Cancel</button>
+  </form>`;
 }
 
 function spaceCardHTML(space, options = {}) {
@@ -1272,7 +1403,9 @@ function spaceCardHTML(space, options = {}) {
       type: 'task', key, spaceId: space.id, index,
       label: task.label, cadence: task.cadence,
       checked: isPro() && !!state.checks[key],
-      color: spaceColorHex(space)
+      color: spaceColorHex(space),
+      own: isUnlimited() && !!task.custom,
+      choreId: task.custom ? task.choreId : ''
     };
   });
   const done = isPro() ? tasks.filter((t) => t.checked).length : 0;
@@ -1287,6 +1420,7 @@ function spaceCardHTML(space, options = {}) {
     </div>
     ${isPro() ? `<div class="mini-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>` : ''}
     <div class="tasks">${tasks.map(taskRowHTML).join('')}</div>
+    ${isUnlimited() ? choreFootHTML(space) + choreFormHTML(space) : ''}
   </article>`;
 }
 
@@ -1319,7 +1453,7 @@ function freeIntroHTML() {
       <ul class="locked-list">
         <li>All 18 spaces with basic daily and weekly tasks</li>
         <li>Interactive check-offs, progress and My Home Spaces need Pro</li>
-        <li>Music Bar, Quick Win and the timer need Pro. Your own playlist, custom colors and extra spaces need Ultimate</li>
+        <li>Music Bar, Quick Win and the timer need Pro. Your own playlist, your own chores, custom colors and extra spaces need Ultimate</li>
       </ul>
     </div>
     ${upgradeBadgeHTML()}
@@ -1452,7 +1586,8 @@ function unlimitedBuildersHTML(scheduledOnly = true) {
           <span class="lock-ico" aria-hidden="true">${ICON.lock}</span>
           <div class="locked-body"><h4>Extra spaces, deep cleaning &amp; projects</h4><p>Custom colors, flexible days and a smart reset.</p></div>
           ${upgradeBadgeHTML()}
-        </div>`;
+        </div>
+        <p class="upsell-line"><span>Your own chores are on Ultimate.</span>${upgradeBadgeHTML()}</p>`;
     }
     return '';
   }
@@ -1592,7 +1727,7 @@ function settingsHTML() {
   const planCards = [
     ['free', 'Tier 1 · Free', 'Basic · always free'],
     ['pro', 'Tier 2 · Pro', '$3.25/mo or $24.95/yr'],
-    ['unlimited', 'Tier 3 · Ultimate', '$4.00/mo or $29.99/yr']
+    ['unlimited', 'Tier 3 · Ultimate', '$4.15/mo or $29.99/yr']
   ].map(([key, name, price]) => `<div class="plan-card ${tier() === key ? 'is-current' : ''}">
     <span class="led" aria-hidden="true"></span>
     <div>
@@ -1816,6 +1951,7 @@ function renderSheet() {
 /* =====================================================================
    11. Render root
    ===================================================================== */
+let choreEditor = null;
 let musicDraft = '';
 let musicFormOpen = false;
 let playerOpen = window.innerWidth >= 700;
@@ -1882,6 +2018,26 @@ document.addEventListener('click', (event) => {
       musicDraft = '';
       saveState(); render(); renderSheet();
       break;
+    case 'open-chore-form': {
+      if (!isUnlimited()) { lockToast('Adding your own chores'); return; }
+      const spaceId = target.dataset.space || '';
+      choreEditor = { spaceId, choreId: '' };
+      render();
+      const el = document.getElementById('chore-input-' + spaceId.replace(/[^a-zA-Z0-9-]/g, '-'));
+      if (el && el.focus) el.focus();
+      break;
+    }
+    case 'edit-chore': {
+      if (!isUnlimited()) { lockToast('Adding your own chores'); return; }
+      const spaceId = target.dataset.space || '';
+      choreEditor = { spaceId, choreId: target.dataset.id || '' };
+      render();
+      const el = document.getElementById('chore-input-' + spaceId.replace(/[^a-zA-Z0-9-]/g, '-'));
+      if (el && el.focus) { el.focus(); if (el.select) el.select(); }
+      break;
+    }
+    case 'delete-chore': deleteChore(target.dataset.space || '', target.dataset.id || ''); break;
+    case 'close-chore-form': choreEditor = null; render(); break;
     case 'toggle-space': toggleSpace(target.dataset.id); break;
     case 'delete-item': deleteItem(target.dataset.type, target.dataset.id); break;
     case 'set-item-color': setItemColor(target.dataset.type, target.dataset.id, target.dataset.color); break;
@@ -1937,6 +2093,8 @@ document.addEventListener('submit', (event) => {
   const data = new FormData(form);
   if (kind === 'music' || kind === 'music-settings') {
     saveMusic(data.get('url'));
+  } else if (kind === 'chore') {
+    saveChoreFromForm(form);
   } else if (kind === 'add-space') {
     addSpace(form);
   } else if (kind === 'add-deep') {
