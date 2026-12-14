@@ -6,7 +6,7 @@ Clear Space is a cleaning and home organization web app. It is mobile-first and 
 
 - **Tier 1 Free:** a plain read-only list of all 18 standard spaces with basic daily and weekly tasks. No checkboxes, no colors, no tracking.
 - **Tier 2 Pro ($3.25/mo or $24.95/yr):** check-offs, daily progress, a celebration at 100%, automatic weekly reset, a guilt-free Skip / Roll Forward button, the 15-Minute Quick Win, a color-coded weekly schedule, My Home Spaces toggles, and a sticky Cleaning Music Bar with a timer.
-- **Tier 3 Unlimited ($4.00/mo or $29.95/yr):** everything in Pro, plus custom colors for days, spaces, deep clean tasks and projects, extra spaces, flexible scheduling, deep cleaning tasks, special projects, a smart reset and a Completed Projects log.
+- **Tier 3 Ultimate ($4.00/mo or $29.95/yr):** everything in Pro, plus custom colors for days, spaces, deep clean tasks and projects, extra spaces, flexible scheduling, deep cleaning tasks, special projects, a smart reset and a Completed Projects log.
 
 Use the tier switcher in the top bar to preview each tier. All choices are saved in the browser with `localStorage`.
 
@@ -33,12 +33,12 @@ The app also has an "Add to Home Screen" button inside Settings.
 
 ## Connect Whop membership tiers
 
-All Whop settings live in **Section 1 of `app.js`**, at the top of the file. These values are placeholders and must be filled in to turn on real membership checks:
+All Whop settings live in **Section 1 of `app.js`**, at the top of the file. Some values are still placeholders. Fill them in to turn on real membership checks:
 
 - `WHOP_CONFIG.clientId` — the Whop OAuth client ID
 - `WHOP_CONFIG.companyId` — the Whop company ID
 - `WHOP_CONFIG.plans.pro_monthly.id` and `pro_yearly.id` — the two Pro plan IDs
-- `WHOP_CONFIG.plans.unlimited_monthly.id` and `unlimited_yearly.id` — the two Unlimited plan IDs
+- `WHOP_CONFIG.plans.unlimited_monthly.id` and `unlimited_yearly.id` — the two Ultimate plan IDs
 - `WHOP_CONFIG.storeUrl` — the Whop store or checkout link used by the "Upgrade on Whop" buttons
 - `PREVIEW_ENABLED` — set it to `false` to use real Whop checks only
 
