@@ -24,18 +24,18 @@
         back to Free on any error.
    ===================================================================== */
 const WHOP_CONFIG = {
-  clientId: 'app_Chg4qqWv40Bjt9',   // Whop OAuth client id
+  clientId: 'app_Chg4qqWv4oBjt9',   // Whop OAuth client id
   companyId: 'biz_Sd4jt4SQwAMXkS',  // Whop company / business id
   redirectUri: location.origin + location.pathname,
   authorizeUrl: 'https://whop.com/oauth/authorize',
   apiBase: 'https://api.whop.com/api/v5',
   sessionEndpoint: '',          // optional: '/api/whop/session'
-  storeUrl: '',                 // your Whop store / checkout URL
+  storeUrl: 'https://whop.com/zeonix/clear-space-color-coded-motivational-cleaning-app/', // Whop store / checkout URL
   plans: {
     pro_monthly:       { id: 'plan_Kpbksdb03jTRv',     tier: 'pro',       label: 'Pro monthly',       price: '$3.25/mo'  },
-    pro_yearly:        { id: 'plan_pro_yearly',        tier: 'pro',       label: 'Pro yearly',        price: '$24.95/yr' },
+    pro_yearly:        { id: 'plan_ixK3rHgnaCkPk',     tier: 'pro',       label: 'Pro yearly',        price: '$24.95/yr' },
     unlimited_monthly: { id: 'plan_FmO6psiQi6Ms9',     tier: 'unlimited', label: 'Ultimate monthly',  price: '$4.00/mo'  },
-    unlimited_yearly:  { id: 'plan_unlimited_yearly',  tier: 'unlimited', label: 'Ultimate yearly',   price: '$29.95/yr' }
+    unlimited_yearly:  { id: 'plan_QxxyMLoY7RDwi',     tier: 'unlimited', label: 'Ultimate yearly',   price: '$29.99/yr' }
   }
 };
 
@@ -74,7 +74,7 @@ function applyOwnerParam() {
 const TIERS = {
   free:      { key: 'free',      label: 'Free',      sub: 'Basic',     monthly: 'Free',    yearly: 'Free',     rank: 0 },
   pro:       { key: 'pro',       label: 'Pro',       sub: 'Pro',       monthly: '$3.25/mo', yearly: '$24.95/yr', rank: 1 },
-  unlimited: { key: 'unlimited', label: 'Ultimate', sub: 'Ultimate', monthly: '$4.00/mo', yearly: '$29.95/yr', rank: 2 }
+  unlimited: { key: 'unlimited', label: 'Ultimate', sub: 'Ultimate', monthly: '$4.00/mo', yearly: '$29.99/yr', rank: 2 }
 };
 const TIER_KEYS = ['free', 'pro', 'unlimited'];
 
@@ -1581,7 +1581,7 @@ function settingsHTML() {
   const planCards = [
     ['free', 'Tier 1 · Free', 'Basic · always free'],
     ['pro', 'Tier 2 · Pro', '$3.25/mo or $24.95/yr'],
-    ['unlimited', 'Tier 3 · Ultimate', '$4.00/mo or $29.95/yr']
+    ['unlimited', 'Tier 3 · Ultimate', '$4.00/mo or $29.99/yr']
   ].map(([key, name, price]) => `<div class="plan-card ${tier() === key ? 'is-current' : ''}">
     <span class="led" aria-hidden="true"></span>
     <div>
