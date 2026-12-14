@@ -1,0 +1,26 @@
+{
+  "name": "clear-space",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Clear Space — cleaning and home organization app (PWA + native Android/iOS shell with Capacitor)",
+  "scripts": {
+    "build:web": "node scripts/build-web.js",
+    "native:sync": "npm run build:web && cap sync",
+    "native:add:android": "npm run build:web && cap add android",
+    "native:add:ios": "npm run build:web && cap add ios",
+    "android:open": "npm run build:web && cap open android",
+    "ios:open": "npm run build:web && cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.0",
+    "@capacitor/app": "9.0.2",
+    "@capacitor/app-launcher": "9.0.2",
+    "@capacitor/browser": "9.0.2",
+    "@capacitor/core": "9.2.0",
+    "@capacitor/ios": "9.2.0",
+    "@capacitor/splash-screen": "9.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.0"
+  }
+}

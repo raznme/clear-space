@@ -31,6 +31,18 @@ The icons are already in `icons/`. To make them again, run `node make-icons.js`.
 
 The app also has an "Add to Home Screen" button inside Settings.
 
+## Native Android and iOS apps
+
+The same web files can also be wrapped as a native app with Capacitor 9.2.0 (`com.zeonix.clearspace`, version 1.0.0). The web PWA is not affected. The native shell bundles the local web files, opens Whop sign-in in an in-app browser tab, opens external links in the system browser, keeps `localStorage`, handles the Android back button inside the app and skips the service worker.
+
+```bash
+npm install
+npm run build:web
+npx cap sync
+```
+
+See [NATIVE.md](NATIVE.md) for the exact Android `.aab` and iOS build commands, the Whop redirect URI change, and the list of store accounts and costs.
+
 ## Connect Whop membership tiers
 
 All Whop settings live in **Section 1 of `app.js`**, at the top of the file. Some values are still placeholders. Fill them in to turn on real membership checks:
@@ -57,4 +69,11 @@ Any user without an active, unexpired membership falls back to Tier 1 Free. Neve
 | `manifest.webmanifest` | PWA manifest |
 | `sw.js` | Service worker for offline use |
 | `icons/` | App icons |
-| `make-icons.js` | Regenerates the icons |
+| `make-icons.js` | Regenerates the PWA icons |
+| `package.json`, `package-lock.json` | Capacitor 9.2.0 and build scripts (native only) |
+| `capacitor.config.json` | Capacitor app ID, name, colors, splash and safe-area config |
+| `scripts/build-web.js` | Copies the web files into `www/` for the native builds |
+| `scripts/make-native-icons.js` | Generates Android mipmaps and the iOS AppIcon |
+| `android/` | Android Studio / Gradle project |
+| `ios/` | Xcode project (Swift Package Manager) |
+| `NATIVE.md` | Native build guide and store checklist |

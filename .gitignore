@@ -1,4 +1,10 @@
 node_modules/
+www/
 shots/
 .DS_Store
 *.log
+
+# Signing keys — never commit these
+*.jks
+*.keystore
+android/keystore.properties

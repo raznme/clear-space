@@ -1,0 +1,30 @@
+{
+  "appId": "com.zeonix.clearspace",
+  "appName": "Clear Space",
+  "webDir": "www",
+  "backgroundColor": "#F6F3ED",
+  "server": {
+    "androidScheme": "https",
+    "iosScheme": "capacitor"
+  },
+  "android": {
+    "backgroundColor": "#F6F3ED"
+  },
+  "ios": {
+    "backgroundColor": "#F6F3ED",
+    "contentInset": "never"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 400,
+      "launchAutoHide": true,
+      "backgroundColor": "#F6F3ED",
+      "showSpinner": false,
+      "androidScaleType": "CENTER_CROP"
+    }
+  },
+  "SystemBars": {
+    "insetsHandling": "native",
+    "initialViewportFitValueHint": "cover"
+  }
+}
