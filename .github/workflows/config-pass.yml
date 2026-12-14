@@ -1,0 +1,43 @@
+name: config-pass
+on:
+  push:
+    paths:
+      - 'parts/ready.txt'
+permissions:
+  contents: write
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch config
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          def patch(path, reps):
+              p = Path(path)
+              s = p.read_text(encoding='utf-8')
+              for old, new in reps:
+                  n = s.count(old)
+                  if n != 1:
+                      raise SystemExit(f'{path}: expected 1 match, got {n}: {old[:50]}')
+                  s = s.replace(old, new)
+              p.write_text(s, encoding='utf-8')
+          patch('app.js', [
+              ("clientId: 'app_Chg4qqWv40Bjt9'", "clientId: 'app_Chg4qqWv4oBjt9'"),
+              ("storeUrl: '',                 // your Whop store / checkout URL", "storeUrl: 'https://whop.com/zeonix/clear-space-color-coded-motivational-cleaning-app/', // Whop store / checkout URL"),
+              ("pro_yearly:        { id: 'plan_pro_yearly',        tier: 'pro',       label: 'Pro yearly',        price: '$24.95/yr' }", "pro_yearly:        { id: 'plan_ixK3rHgnaCkPk',     tier: 'pro',       label: 'Pro yearly',        price: '$24.95/yr' }"),
+              ("unlimited_yearly:  { id: 'plan_unlimited_yearly',  tier: 'unlimited', label: 'Ultimate yearly',   price: '$29.95/yr' }", "unlimited_yearly:  { id: 'plan_QxxyMLoY7RDwi',     tier: 'unlimited', label: 'Ultimate yearly',   price: '$29.99/yr' }"),
+              ("yearly: '$29.95/yr'", "yearly: '$29.99/yr'"),
+              ("'$4.00/mo or $29.95/yr'", "'$4.00/mo or $29.99/yr'"),
+          ])
+          patch('README.md', [
+              ("$4.00/mo or $29.95/yr", "$4.00/mo or $29.99/yr"),
+          ])
+          PY
+          node --check app.js
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app.js README.md
+          git commit -m "Fix Whop clientId, add yearly plan IDs and store link, update Ultimate yearly price"
+          git push
