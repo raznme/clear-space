@@ -24,18 +24,18 @@
         back to Free on any error.
    ===================================================================== */
 const WHOP_CONFIG = {
-  clientId: '',                 // Whop OAuth client id
-  companyId: '',                // Whop company / business id
+  clientId: 'app_Chg4qqWv40Bjt9',   // Whop OAuth client id
+  companyId: 'biz_Sd4jt4SQwAMXkS',  // Whop company / business id
   redirectUri: location.origin + location.pathname,
   authorizeUrl: 'https://whop.com/oauth/authorize',
   apiBase: 'https://api.whop.com/api/v5',
   sessionEndpoint: '',          // optional: '/api/whop/session'
   storeUrl: '',                 // your Whop store / checkout URL
   plans: {
-    pro_monthly:       { id: 'plan_pro_monthly',       tier: 'pro',       label: 'Pro monthly',       price: '$3.25/mo'  },
+    pro_monthly:       { id: 'plan_Kpbksdb03jTRv',     tier: 'pro',       label: 'Pro monthly',       price: '$3.25/mo'  },
     pro_yearly:        { id: 'plan_pro_yearly',        tier: 'pro',       label: 'Pro yearly',        price: '$24.95/yr' },
-    unlimited_monthly: { id: 'plan_unlimited_monthly', tier: 'unlimited', label: 'Unlimited monthly', price: '$4.00/mo'  },
-    unlimited_yearly:  { id: 'plan_unlimited_yearly',  tier: 'unlimited', label: 'Unlimited yearly',  price: '$29.95/yr' }
+    unlimited_monthly: { id: 'plan_FmO6psiQi6Ms9',     tier: 'unlimited', label: 'Ultimate monthly',  price: '$4.00/mo'  },
+    unlimited_yearly:  { id: 'plan_unlimited_yearly',  tier: 'unlimited', label: 'Ultimate yearly',   price: '$29.95/yr' }
   }
 };
 
@@ -74,7 +74,7 @@ function applyOwnerParam() {
 const TIERS = {
   free:      { key: 'free',      label: 'Free',      sub: 'Basic',     monthly: 'Free',    yearly: 'Free',     rank: 0 },
   pro:       { key: 'pro',       label: 'Pro',       sub: 'Pro',       monthly: '$3.25/mo', yearly: '$24.95/yr', rank: 1 },
-  unlimited: { key: 'unlimited', label: 'Unlimited', sub: 'Unlimited', monthly: '$4.00/mo', yearly: '$29.95/yr', rank: 2 }
+  unlimited: { key: 'unlimited', label: 'Ultimate', sub: 'Ultimate', monthly: '$4.00/mo', yearly: '$29.95/yr', rank: 2 }
 };
 const TIER_KEYS = ['free', 'pro', 'unlimited'];
 
@@ -1436,7 +1436,7 @@ function deepProjectSectionsHTML(scheduledOnly) {
 function unlimitedBuildersHTML(scheduledOnly = true) {
   if (!isUnlimited()) {
     if (isPro()) {
-      return `<div class="section-head"><h3>Make it yours</h3><span class="rule"></span><small>Unlimited</small></div>
+      return `<div class="section-head"><h3>Make it yours</h3><span class="rule"></span><small>Ultimate</small></div>
         <div class="locked-panel">
           <span class="lock-ico" aria-hidden="true">${ICON.lock}</span>
           <div class="locked-body"><h4>Extra spaces, deep cleaning &amp; projects</h4><p>Custom colors, flexible days and a smart reset.</p></div>
@@ -1446,7 +1446,7 @@ function unlimitedBuildersHTML(scheduledOnly = true) {
     return '';
   }
 
-  return `<div class="section-head"><h3>Make it yours</h3><span class="rule"></span><small>Unlimited</small></div>
+  return `<div class="section-head"><h3>Make it yours</h3><span class="rule"></span><small>Ultimate</small></div>
     <div class="action-row" style="margin-top:0">
       <button type="button" class="btn btn-small" data-action="open-settings" data-scroll="add-space">${ICON.plus} Add Space</button>
       <button type="button" class="btn btn-small" data-action="open-settings" data-scroll="add-deep">${ICON.plus} Add Deep Clean Task</button>
@@ -1581,7 +1581,7 @@ function settingsHTML() {
   const planCards = [
     ['free', 'Tier 1 · Free', 'Basic · always free'],
     ['pro', 'Tier 2 · Pro', '$3.25/mo or $24.95/yr'],
-    ['unlimited', 'Tier 3 · Unlimited', '$4.00/mo or $29.95/yr']
+    ['unlimited', 'Tier 3 · Ultimate', '$4.00/mo or $29.95/yr']
   ].map(([key, name, price]) => `<div class="plan-card ${tier() === key ? 'is-current' : ''}">
     <span class="led" aria-hidden="true"></span>
     <div>
@@ -1665,7 +1665,7 @@ function settingsHTML() {
         </section>
 
         <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="add-space">
-          <h3>Add Extra Space <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <h3>Add Extra Space <span class="tag">${isUnlimited() ? 'Ultimate' : 'Locked'}</span></h3>
           <p class="sheet-note">Name it, color it, pick its days. It joins your unified Spaces list.</p>
           <form class="${isUnlimited() ? '' : 'section-preview'}" data-form="add-space">
             <div class="field">
@@ -1692,7 +1692,7 @@ function settingsHTML() {
         </section>
 
         <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="add-deep">
-          <h3>Add Deep Clean Task <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <h3>Add Deep Clean Task <span class="tag">${isUnlimited() ? 'Ultimate' : 'Locked'}</span></h3>
           <form class="${isUnlimited() ? '' : 'section-preview'}" data-form="add-deep">
             <div class="field">
               <label for="new-deep-name">Task name</label>
@@ -1714,7 +1714,7 @@ function settingsHTML() {
         </section>
 
         <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="add-project">
-          <h3>Add Special Project <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <h3>Add Special Project <span class="tag">${isUnlimited() ? 'Ultimate' : 'Locked'}</span></h3>
           <form class="${isUnlimited() ? '' : 'section-preview'}" data-form="add-project">
             <div class="field">
               <label for="new-project-name">Project name</label>
@@ -1736,7 +1736,7 @@ function settingsHTML() {
         </section>
 
         <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="colors">
-          <h3>Colors &amp; schedule <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <h3>Colors &amp; schedule <span class="tag">${isUnlimited() ? 'Ultimate' : 'Locked'}</span></h3>
           <p class="sheet-note">Every day, space, deep clean task and project can have any color, on any day. No fixed rotation.</p>
           <div class="${isUnlimited() ? '' : 'section-preview'}">
             <details data-detail="day-colors" ${memory.openDetails.has('day-colors') ? 'open' : ''}>
@@ -1760,7 +1760,7 @@ function settingsHTML() {
         </section>
 
         <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="reset">
-          <h3>Smart reset <span class="tag">${isUnlimited() ? 'Unlimited' : 'Locked'}</span></h3>
+          <h3>Smart reset <span class="tag">${isUnlimited() ? 'Ultimate' : 'Locked'}</span></h3>
           <p class="sheet-note">Unchecks recurring space tasks and deep cleaning tasks for the next cycle. Completed one-off projects move into your log.</p>
           <button type="button" class="btn btn-small btn-primary" data-action="reset-recurring" ${isUnlimited() ? '' : 'disabled'}>Reset Recurring Tasks</button>
           <div style="margin-top:12px">
