@@ -1,0 +1,20 @@
+name: Owner link fix
+on:
+  push:
+    paths: ['.ci/owner-fix.txt']
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply fix
+        run: node .ci/owner-fix.js && node --check app.js && node --check sw.js
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app.js sw.js
+          git commit -m "Keep owner URL param for home screen installs; bump service worker cache"
+          git push
