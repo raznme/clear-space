@@ -303,6 +303,7 @@ function defaultState() {
     dayColors: { ...PRESET_DAY_COLORS },
     spaceColors: {},
     schedule: defaultSchedule(),
+    taskDays: {},
     customSpaces: [],
     customChores: {},
     deepClean: [],
@@ -330,6 +331,7 @@ function mergeState(base, saved) {
     if (!Array.isArray(next[k])) next[k] = base[k];
   });
   next.customChores = (saved.customChores && typeof saved.customChores === 'object' && !Array.isArray(saved.customChores)) ? saved.customChores : {};
+  next.taskDays = (saved.taskDays && typeof saved.taskDays === 'object' && !Array.isArray(saved.taskDays)) ? saved.taskDays : {};
   if (!TIERS[next.previewTier]) next.previewTier = 'free';
   if (!['today', 'all'].includes(next.view)) next.view = 'today';
   if (!TIER_KEYS.includes(next.previewTier)) next.previewTier = 'free';
@@ -557,8 +559,36 @@ function dateForDay(dayKey) {
   const delta = (targetIdx - todayIdx + 7) % 7;
   return new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta);
 }
+/* Per-task days (Ultimate). Empty or missing = follow the room's days. */
+function taskDaysFeatureOn() {
+  return isUnlimited() || ownerOn();
+}
+function taskScheduleKey(spaceId, index, task) {
+  if (task && task.custom && task.choreId) return spaceId + ':c:' + task.choreId;
+  return spaceId + ':i' + index;
+}
+function rawTaskDays(key) {
+  const map = state.taskDays;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
+  const list = map[key];
+  if (!Array.isArray(list)) return [];
+  return DAY_KEYS.filter((d) => list.includes(d));
+}
+function taskDaysFor(spaceId, index, task) {
+  return rawTaskDays(taskScheduleKey(spaceId, index, task));
+}
+function tasksForSpaceOnDay(space, day) {
+  const roomScheduled = scheduleFor(space.id).includes(day);
+  const entries = space.tasks.map((task, index) => ({ task, index }));
+  if (!taskDaysFeatureOn()) return roomScheduled ? entries : [];
+  return entries.filter(({ task, index }) => {
+    const picked = taskDaysFor(space.id, index, task);
+    if (picked.length) return picked.includes(day);
+    return roomScheduled;
+  });
+}
 function spacesForDay(day) {
-  return visibleSpaces().filter((s) => scheduleFor(s.id).includes(day));
+  return visibleSpaces().filter((s) => tasksForSpaceOnDay(s, day).length > 0);
 }
 function todaySpaces() {
   return spacesForDay(todayDay());
@@ -591,7 +621,7 @@ function todayModel(day = todayDay()) {
 
   spacesForDay(day).forEach((space) => {
     const color = spaceColorHex(space);
-    space.tasks.forEach((task, index) => {
+    tasksForSpaceOnDay(space, day).forEach(({ task, index }) => {
       const key = taskKey(space.id, index);
       push({
         type: 'task', key, spaceId: space.id, index,
@@ -1134,6 +1164,7 @@ function deleteChore(spaceId, choreId) {
         .map((it) => (it && it.type === 'task' && it.spaceId === spaceId && it.index > idx ? { ...it, index: it.index - 1 } : it));
     }
   }
+  if (state.taskDays && typeof state.taskDays === 'object') delete state.taskDays[spaceId + ':c:' + choreId];
   if (choreEditor && choreEditor.spaceId === spaceId && choreEditor.choreId === choreId) choreEditor = null;
   saveState();
   render();
@@ -1220,12 +1251,32 @@ function toggleItemDay(type, id, dayKey) {
   renderSheet();
 }
 
+function toggleTaskDay(spaceId, key, dayKey) {
+  if (!taskDaysFeatureOn()) { lockToast('Per-task day scheduling'); return; }
+  if (!DAY_KEYS.includes(dayKey)) return;
+  const space = findSpace(spaceId);
+  if (!space) return;
+  const valid = space.tasks.some((task, index) => taskScheduleKey(spaceId, index, task) === key);
+  if (!valid) return;
+  const current = rawTaskDays(key);
+  const next = current.includes(dayKey) ? current.filter((d) => d !== dayKey) : [...current, dayKey];
+  if (!state.taskDays || typeof state.taskDays !== 'object' || Array.isArray(state.taskDays)) state.taskDays = {};
+  if (next.length) state.taskDays[key] = DAY_KEYS.filter((d) => next.includes(d));
+  else delete state.taskDays[key];
+  saveState();
+  render();
+  renderSheet();
+}
+
 function deleteItem(type, id) {
   if (!isUnlimited()) { lockToast('Editing your spaces'); return; }
   if (type === 'space') {
     state.customSpaces = state.customSpaces.filter((s) => s.id !== id);
     if (state.customChores && typeof state.customChores === 'object') delete state.customChores[id];
     delete state.schedule[id];
+    if (state.taskDays && typeof state.taskDays === 'object') {
+      Object.keys(state.taskDays).forEach((k) => { if (k.startsWith(id + ':')) delete state.taskDays[k]; });
+    }
     Object.keys(state.checks).forEach((k) => { if (k.startsWith('s:' + id + ':')) delete state.checks[k]; });
     toast('Space removed.');
   }
@@ -1515,7 +1566,10 @@ function choreFormHTML(space) {
 
 function spaceCardHTML(space, options = {}) {
   const readOnly = !isViewingToday();
-  const tasks = space.tasks.map((task, index) => {
+  const taskEntries = options.showDays
+    ? space.tasks.map((task, index) => ({ task, index }))
+    : tasksForSpaceOnDay(space, activeDay());
+  const tasks = taskEntries.map(({ task, index }) => {
     const key = taskKey(space.id, index);
     return {
       type: 'task', key, spaceId: space.id, index,
@@ -1838,6 +1892,24 @@ function itemColorRowHTML(type, id, name, colorKey, days, deletable) {
   </div>`;
 }
 
+function taskDaysRowHTML(space, task, index) {
+  const key = taskScheduleKey(space.id, index, task);
+  const picked = rawTaskDays(key);
+  return `<div class="task-day-row">
+    <span class="td-name">${esc(task.label)}${task.custom ? ' <span class="tr-sub">custom</span>' : ''}</span>
+    <div class="day-picker td-picker">${DAYS.map((d) => `<button type="button" class="day-chip td-chip" data-action="toggle-task-day" data-space="${esc(space.id)}" data-task="${esc(key)}" data-day="${d.key}" aria-pressed="${picked.includes(d.key)}" aria-label="${esc(d.label)} for ${esc(task.label)}"><span class="d-dot" style="--d-color:${dayColorHex(d.key)}"></span>${d.short}</button>`).join('')}</div>
+  </div>`;
+}
+
+function spaceTaskDaysHTML(space) {
+  const rows = space.tasks.map((task, index) => taskDaysRowHTML(space, task, index)).join('');
+  return `<details class="task-days" data-detail="taskdays-${esc(space.id)}" ${memory.openDetails.has('taskdays-' + space.id) ? 'open' : ''}>
+    <summary>Task days <small>${space.tasks.length} task${space.tasks.length === 1 ? '' : 's'}</small></summary>
+    <p class="td-note">No days picked means the task follows its room's days.</p>
+    ${rows}
+  </details>`;
+}
+
 function lockedStripHTML() {
   return `<div class="lock-strip"><span>${ICON.lock} Locked on this tier.</span>${upgradeBadgeHTML()}</div>`;
 }
@@ -1877,9 +1949,9 @@ function settingsHTML() {
     </div>`;
   }).join('');
 
-  const spaceRows = allSpaces().map((space) => itemColorRowHTML(
+  const spaceRows = allSpaces().map((space) => `<div class="space-settings-block">${itemColorRowHTML(
     'space', space.id, space.name, spaceColorKey(space), scheduleFor(space.id), !!space.custom
-  )).join('');
+  )}${spaceTaskDaysHTML(space)}</div>`).join('');
 
   const deepRows = (state.deepClean || []).map((d) => itemColorRowHTML('deep', d.id, d.name, d.color, d.days, true)).join('');
   const projectRows = (state.projects || []).map((p) => itemColorRowHTML('project', p.id, p.name, p.color, p.days, true)).join('');
@@ -2010,7 +2082,7 @@ function settingsHTML() {
 
         <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="colors">
           <h3>Colors &amp; schedule <span class="tag">${isUnlimited() ? 'Ultimate' : 'Locked'}</span></h3>
-          <p class="sheet-note">Every day, space, deep clean task and project can have any color, on any day. No fixed rotation.</p>
+          <p class="sheet-note">Every day, space, task, deep clean task and project can have any color, on any day. Open Task days under a space to pick days for single tasks.</p>
           <div class="${isUnlimited() ? '' : 'section-preview'}">
             <details data-detail="day-colors" ${memory.openDetails.has('day-colors') ? 'open' : ''}>
               <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Day colors</summary>
@@ -2204,6 +2276,7 @@ document.addEventListener('click', (event) => {
     case 'set-item-color': setItemColor(target.dataset.type, target.dataset.id, target.dataset.color); break;
     case 'set-day-color': setDayColor(target.dataset.day, target.dataset.color); break;
     case 'toggle-item-day': toggleItemDay(target.dataset.type, target.dataset.id, target.dataset.day); break;
+    case 'toggle-task-day': toggleTaskDay(target.dataset.space || '', target.dataset.task || '', target.dataset.day || ''); break;
     case 'pick-local-color': {
       const hidden = document.getElementById(target.dataset.target);
       if (hidden) hidden.value = target.dataset.color;
