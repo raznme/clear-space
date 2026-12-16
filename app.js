@@ -107,14 +107,12 @@ function setOwnerFlag(on) {
   } catch (e) { /* private mode */ }
 }
 
-/* A wrong or missing ?owner= value does nothing at all. */
+/* A wrong or missing ?owner= value does nothing at all. A correct code stays in
+   the address bar so Add to Home Screen saves the full owner URL. */
 function applyOwnerParam() {
   const params = new URLSearchParams(location.search);
   if (!params.has('owner') || params.get('owner') !== OWNER_CODE) return false;
   setOwnerFlag(true);
-  params.delete('owner');
-  const qs = params.toString();
-  history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
   state.previewTier = 'unlimited';
   saveState();
   return true;
@@ -839,6 +837,12 @@ function setPreviewTier(nextTier) {
 
 function turnOffOwner() {
   setOwnerFlag(false);
+  const params = new URLSearchParams(location.search);
+  if (params.has('owner')) {
+    params.delete('owner');
+    const qs = params.toString();
+    history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
+  }
   state.previewTier = 'free';
   ACCESS.tier = 'free';
   ACCESS.source = 'fallback';
