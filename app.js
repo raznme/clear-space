@@ -534,9 +534,34 @@ function dayNames(days = []) {
   return DAYS.filter((d) => days.includes(d.key)).map((d) => d.short).join(', ');
 }
 
-function todaySpaces() {
-  const day = todayDay();
+/* '' = real today. Any other value is a temporary view-only day. */
+let viewDay = '';
+
+function activeDay() {
+  return DAY_KEYS.includes(viewDay) ? viewDay : todayDay();
+}
+function isViewingToday() {
+  return activeDay() === todayDay();
+}
+function canSwitchDays() {
+  return isUnlimited() || ownerOn();
+}
+function dayInfo(key = activeDay()) {
+  return DAYS.find((d) => d.key === key) || DAYS[0];
+}
+function dateForDay(dayKey) {
+  const now = new Date();
+  const todayIdx = DAY_KEYS.indexOf(todayDay());
+  const targetIdx = DAY_KEYS.indexOf(dayKey);
+  if (targetIdx < 0) return now;
+  const delta = (targetIdx - todayIdx + 7) % 7;
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta);
+}
+function spacesForDay(day) {
   return visibleSpaces().filter((s) => scheduleFor(s.id).includes(day));
+}
+function todaySpaces() {
+  return spacesForDay(todayDay());
 }
 
 function taskKey(spaceId, index) { return 's:' + spaceId + ':' + index; }
@@ -552,9 +577,9 @@ function projectList() {
 /* =====================================================================
    5. Progress model
    ===================================================================== */
-function todayModel() {
-  const day = todayDay();
+function todayModel(day = todayDay()) {
   const today = todayKey();
+  const isToday = day === todayDay();
   const entries = [];
   const seen = new Set();
 
@@ -564,7 +589,7 @@ function todayModel() {
     entries.push(entry);
   };
 
-  todaySpaces().forEach((space) => {
+  spacesForDay(day).forEach((space) => {
     const color = spaceColorHex(space);
     space.tasks.forEach((task, index) => {
       const key = taskKey(space.id, index);
@@ -578,7 +603,7 @@ function todayModel() {
   });
 
   /* Rolled-forward tasks from yesterday */
-  if (state.rollover && state.rollover.to === today && Array.isArray(state.rollover.items)) {
+  if (isToday && state.rollover && state.rollover.to === today && Array.isArray(state.rollover.items)) {
     state.rollover.items.forEach((item) => {
       if (item.type === 'deep') {
         const deep = (state.deepClean || []).find((d) => d.id === item.id);
@@ -636,6 +661,10 @@ function todayModel() {
   });
 
   return entries;
+}
+
+function activeModel() {
+  return todayModel(activeDay());
 }
 
 function colorOf(key) {
@@ -825,6 +854,7 @@ function setPreviewTier(nextTier) {
   const safe = TIERS[nextTier] ? nextTier : 'free';
   state.previewTier = safe;
   ACCESS.tier = safe;
+  viewDay = '';
   ACCESS.source = ownerOn() ? 'owner' : 'preview';
   if (!isPro()) {
     state.quickWin = false;
@@ -837,6 +867,7 @@ function setPreviewTier(nextTier) {
 
 function turnOffOwner() {
   setOwnerFlag(false);
+  viewDay = '';
   const params = new URLSearchParams(location.search);
   if (params.has('owner')) {
     params.delete('owner');
@@ -893,6 +924,7 @@ function toggleSpace(id) {
 }
 
 function checkTask(spaceId, index, checked) {
+  if (!isViewingToday()) return;
   const space = findSpace(spaceId);
   if (!space || !space.tasks[index]) return;
   const key = taskKey(spaceId, index);
@@ -912,6 +944,7 @@ function checkTask(spaceId, index, checked) {
 }
 
 function checkDeep(id, checked) {
+  if (!isViewingToday()) return;
   if (checked) state.checks[deepKey(id)] = true; else delete state.checks[deepKey(id)];
   saveState();
   if (checked) toast('Deep clean task done.', 'That is the kind of clean that lasts.');
@@ -919,6 +952,7 @@ function checkDeep(id, checked) {
 }
 
 function checkProject(id, checked) {
+  if (!isViewingToday()) return;
   const project = (state.projects || []).find((p) => p.id === id);
   if (!project) return;
   project.done = checked;
@@ -965,6 +999,7 @@ function skipToday() {
 
 function toggleQuickWin() {
   if (!isPro()) { lockToast('The 15-Minute Quick Win'); return; }
+  viewDay = '';
   state.quickWin = !state.quickWin;
   if (state.quickWin && !quickWinPicks().length) {
     state.quickWin = false;
@@ -1244,6 +1279,7 @@ function clearProjectLog() {
 function resetAllData() {
   if (!window.confirm('Clear every saved space, task, color and check-off on this device?')) return;
   state = defaultState();
+  viewDay = '';
   if (PREVIEW_ENABLED) {
     state.previewTier = ACCESS.tier;
   }
@@ -1279,8 +1315,10 @@ function headerHTML() {
 
 function dayHeadHTML() {
   const now = new Date();
-  const day = DAYS.find((d) => d.key === todayDay()) || DAYS[0];
-  const dateText = formatDate(now);
+  const dayKey = activeDay();
+  const day = dayInfo(dayKey);
+  const viewingToday = isViewingToday();
+  const dateText = formatDate(dateForDay(dayKey));
 
   if (!isPro()) {
     return `<section class="day-head">
@@ -1292,15 +1330,17 @@ function dayHeadHTML() {
 
   const hour = now.getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
-  const spaces = state.view === 'all' ? visibleSpaces() : todaySpaces();
+  const spaces = state.view === 'all' ? visibleSpaces() : spacesForDay(dayKey);
   const sub = state.view === 'all'
     ? `Everything in your home right now: ${spaces.length} space${spaces.length === 1 ? '' : 's'}.`
-    : (spaces.length
-      ? `${spaces.length} space${spaces.length === 1 ? '' : 's'} in today's focus. Do a little, not everything.`
-      : 'No spaces scheduled today. Light reset and rest.');
+    : !viewingToday
+      ? `Viewing ${day.label}'s list. Check-offs stay with today, and today is back on next open.`
+      : (spaces.length
+        ? `${spaces.length} space${spaces.length === 1 ? '' : 's'} in today's focus. Do a little, not everything.`
+        : 'No spaces scheduled today. Light reset and rest.');
 
   return `<section class="day-head">
-    <p class="eyebrow"><span class="day-dot" style="background:${dayColorHex(day.key)}"></span>${esc(day.label)} · ${esc(dateText)}</p>
+    <p class="eyebrow"><span class="day-dot" style="background:${dayColorHex(dayKey)}"></span>${esc(day.label)} · ${esc(dateText)}${viewingToday ? '' : ' · Viewing'}</p>
     <h2>${greeting}</h2>
     <p class="day-sub">${esc(sub)}</p>
   </section>`;
@@ -1362,8 +1402,10 @@ function musicBarHTML() {
 }
 
 function progressCardHTML() {
-  const model = todayModel();
+  const model = activeModel();
   const progress = progressOf(model);
+  const viewingToday = isViewingToday();
+  const viewedDay = dayInfo().label;
   const line = progress.total === 0
     ? 'Nothing on the list. Rest is allowed.'
     : progress.pct === 100
@@ -1372,21 +1414,23 @@ function progressCardHTML() {
         ? 'Start with one small task. The rest can wait.'
         : pickOne(['Good rhythm. Keep it small.', 'Halfway thoughts are just thoughts. Keep going.', 'Look at that bar move. Nice.']);
 
-  return `<section class="progress-card" aria-label="Today's progress">
+  return `<section class="progress-card" aria-label="${viewingToday ? "Today's" : esc(viewedDay) + "'s"} progress">
     <div class="progress-top">
       <div>
-        <p class="eyebrow">Today's progress</p>
+        <p class="eyebrow">${viewingToday ? "Today's progress" : esc(viewedDay) + "'s progress"}</p>
         <div class="progress-number">${progress.pct}<span>%</span></div>
       </div>
       <div class="progress-copy">
         <strong>${progress.done} of ${progress.total} done</strong>
-        <small>${progress.left === 0 ? 'All clear for today' : progress.left + ' small step' + (progress.left === 1 ? '' : 's') + ' left'}</small>
+        <small>${progress.left === 0 ? (viewingToday ? 'All clear for today' : 'All clear for ' + esc(viewedDay)) : progress.left + ' small step' + (progress.left === 1 ? '' : 's') + ' left'}</small>
       </div>
     </div>
     <div class="bar" role="progressbar" aria-valuenow="${progress.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Daily completion"><i style="width:${progress.pct}%"></i></div>
     <p class="bar-note">${esc(line)}</p>
     <div class="action-row">
-      <button type="button" class="btn btn-small btn-soft" data-action="skip">Skip / Roll Forward</button>
+      ${viewingToday
+        ? '<button type="button" class="btn btn-small btn-soft" data-action="skip">Skip / Roll Forward</button>'
+        : '<span class="day-note">View only. Check-offs stay with today.</span>'}
       <span class="bar-note" style="margin-left:auto">No red warnings. Ever.</span>
     </div>
   </section>`;
@@ -1399,6 +1443,21 @@ function viewSwitchHTML() {
   </div>`;
 }
 
+function dayBarHTML() {
+  const current = activeDay();
+  const today = todayDay();
+  const unlocked = canSwitchDays();
+  return `<div class="day-bar-wrap">
+    <div class="day-bar ${unlocked ? '' : 'is-locked'}" role="group" aria-label="Choose a day">
+      ${DAYS.map((d) => `<button type="button" class="day-btn ${d.key === current ? 'is-active' : ''} ${d.key === today ? 'is-today' : ''}" data-action="set-day" data-day="${d.key}" aria-pressed="${d.key === current}" aria-label="${esc(d.label)}${d.key === today ? ' (today)' : ''}">${esc(d.short)}${d.key === today ? '<span class="day-now" aria-hidden="true"></span>' : ''}${!unlocked && d.key !== today ? `<span class="day-lock" aria-hidden="true">${ICON.lock}</span>` : ''}</button>`).join('')}
+      <button type="button" class="day-btn day-today-btn" data-action="set-today" ${current === today ? 'disabled' : ''} aria-label="Back to today">Today</button>
+    </div>
+    ${unlocked
+      ? (isViewingToday() ? '' : `<p class="day-note">Viewing ${esc(dayInfo().label)}. Check-offs are off on other days. Tap Today to go back.</p>`)
+      : `<p class="upsell-line day-upsell"><span>See any day's list on Ultimate.</span>${upgradeBadgeHTML()}</p>`}
+  </div>`;
+}
+
 function taskRowHTML(entry) {
   const id = 'task-' + entry.key.replace(/[^a-zA-Z0-9]/g, '-');
   const toggle = entry.type === 'task'
@@ -1407,7 +1466,7 @@ function taskRowHTML(entry) {
       ? `data-toggle="deep" data-id="${esc(entry.id)}"`
       : `data-toggle="project" data-id="${esc(entry.id)}"`;
   const labelHTML = `<label class="task ${entry.checked ? 'done' : ''}" style="--space-color:${entry.color}">
-    <input class="task-input" type="checkbox" ${entry.checked ? 'checked' : ''} ${toggle} aria-labelledby="${id}" />
+    <input class="task-input" type="checkbox" ${entry.checked ? 'checked' : ''} ${entry.readOnly ? 'disabled' : ''} ${toggle} aria-labelledby="${id}" />
     <span class="task-check" aria-hidden="true"></span>
     <span class="task-body">
       <span class="task-label" id="${id}">${esc(entry.label)}</span>
@@ -1455,12 +1514,14 @@ function choreFormHTML(space) {
 }
 
 function spaceCardHTML(space, options = {}) {
+  const readOnly = !isViewingToday();
   const tasks = space.tasks.map((task, index) => {
     const key = taskKey(space.id, index);
     return {
       type: 'task', key, spaceId: space.id, index,
       label: task.label, cadence: task.cadence,
       checked: isPro() && !!state.checks[key],
+      readOnly,
       color: spaceColorHex(space),
       own: isUnlimited() && !!task.custom,
       choreId: task.custom ? task.choreId : ''
@@ -1518,12 +1579,13 @@ function freeIntroHTML() {
   </div>`;
 }
 
-function restCardHTML() {
-  const day = DAYS.find((d) => d.key === todayDay()) || DAYS[0];
+function restCardHTML(dayKey = todayDay()) {
+  const day = dayInfo(dayKey);
+  const isToday = dayKey === todayDay();
   return `<div class="rest-card">
     <p class="eyebrow" style="justify-content:center"><span class="day-dot" style="background:${dayColorHex(day.key)}"></span>${esc(day.label)}</p>
     <h3>Light reset &amp; rest</h3>
-    <p>${todayDay() === 'sun' ? 'Sunday is for a slow reset. Fluff a cushion, water a plant, then stop.' : 'Nothing is scheduled today. That is a valid plan.'}</p>
+    <p>${dayKey === 'sun' ? 'Sunday is for a slow reset. Fluff a cushion, water a plant, then stop.' : (isToday ? 'Nothing is scheduled today. That is a valid plan.' : `Nothing is scheduled on ${esc(day.label)}. That is a valid plan.`)}</p>
     <button type="button" class="btn btn-small" data-action="set-view" data-view="all">Open all spaces</button>
   </div>`;
 }
@@ -1552,6 +1614,7 @@ function quickWinHTML() {
 }
 
 function rolloverListHTML() {
+  if (!isViewingToday()) return '';
   if (!state.rollover || state.rollover.to !== todayKey()) return '';
   const items = state.rollover.items || [];
   if (!items.length) return '';
@@ -1599,16 +1662,19 @@ function rolloverListHTML() {
 }
 
 function deepProjectSectionsHTML(scheduledOnly) {
-  const day = todayDay();
+  const day = activeDay();
+  const viewingToday = isViewingToday();
+  const dayTag = viewingToday ? 'today' : dayInfo(day).short;
+  const readOnly = scheduledOnly && !viewingToday;
   const deep = (deepCleanList() || []).filter((d) => !scheduledOnly || d.days.includes(day));
   const projects = (projectList() || []).filter((p) => !scheduledOnly || p.days.includes(day));
   let html = '';
 
   if (deep.length) {
-    html += `<div class="section-head"><h3>Deep Cleaning</h3><span class="rule"></span><small>${scheduledOnly ? 'today' : 'your list'}</small></div>
+    html += `<div class="section-head"><h3>Deep Cleaning</h3><span class="rule"></span><small>${scheduledOnly ? dayTag : 'your list'}</small></div>
       <div>${deep.map((item) => `<div class="item-row" style="--space-color:${colorOf(item.color)}">
         <label class="item-main">
-          <input class="task-input" type="checkbox" ${state.checks[deepKey(item.id)] ? 'checked' : ''} data-toggle="deep" data-id="${esc(item.id)}" aria-label="${esc(item.name)}" />
+          <input class="task-input" type="checkbox" ${state.checks[deepKey(item.id)] ? 'checked' : ''} ${readOnly ? 'disabled' : ''} data-toggle="deep" data-id="${esc(item.id)}" aria-label="${esc(item.name)}" />
           <span class="task-check" aria-hidden="true"></span>
           <span class="item-body">
             <span class="item-name">${esc(item.name)}</span>
@@ -1620,10 +1686,10 @@ function deepProjectSectionsHTML(scheduledOnly) {
   }
 
   if (projects.length) {
-    html += `<div class="section-head"><h3>Special Projects</h3><span class="rule"></span><small>${scheduledOnly ? 'today' : 'one-off jobs'}</small></div>
+    html += `<div class="section-head"><h3>Special Projects</h3><span class="rule"></span><small>${scheduledOnly ? dayTag : 'one-off jobs'}</small></div>
       <div>${projects.map((item) => `<div class="item-row" style="--space-color:${colorOf(item.color)}">
         <label class="item-main">
-          <input class="task-input" type="checkbox" ${item.done ? 'checked' : ''} data-toggle="project" data-id="${esc(item.id)}" aria-label="${esc(item.name)}" />
+          <input class="task-input" type="checkbox" ${item.done ? 'checked' : ''} ${readOnly ? 'disabled' : ''} data-toggle="project" data-id="${esc(item.id)}" aria-label="${esc(item.name)}" />
           <span class="task-check" aria-hidden="true"></span>
           <span class="item-body">
             <span class="item-name">${esc(item.name)}</span>
@@ -1695,12 +1761,15 @@ function allSpacesHTML() {
 
 function todaySpacesHTML() {
   if (!isPro()) return freeListHTML();
-  const spaces = todaySpaces();
-  let html = rolloverListHTML();
+  const day = activeDay();
+  const viewingToday = isViewingToday();
+  const spaces = spacesForDay(day);
+  let html = viewingToday ? rolloverListHTML() : '';
   if (!spaces.length) {
-    html += restCardHTML();
+    html += restCardHTML(day);
   } else {
-    html += `<div class="group-head"><h3>Today's focus</h3><span class="rule"></span><small style="font-size:11px;color:var(--muted)">${spaces.length} space${spaces.length === 1 ? '' : 's'}</small></div>
+    const focusLabel = viewingToday ? "Today's focus" : esc(dayInfo(day).label) + "'s focus";
+    html += `<div class="group-head"><h3>${focusLabel}</h3><span class="rule"></span><small style="font-size:11px;color:var(--muted)">${spaces.length} space${spaces.length === 1 ? '' : 's'}</small></div>
       <div class="spaces-grid">${spaces.map((s) => spaceCardHTML(s, { showDays: false })).join('')}</div>`;
   }
   html += unlimitedBuildersHTML(true);
@@ -1709,13 +1778,13 @@ function todaySpacesHTML() {
 
 function mainHTML() {
   if (!isPro()) {
-    return dayHeadHTML() + freeIntroHTML() + freeListHTML();
+    return dayHeadHTML() + dayBarHTML() + freeIntroHTML() + freeListHTML();
   }
   if (state.view === 'today' && state.quickWin) {
     return dayHeadHTML() + quickWinHTML();
   }
   return dayHeadHTML() + progressCardHTML() + viewSwitchHTML() +
-    (state.view === 'all' ? allSpacesHTML() + unlimitedBuildersHTML(false) : todaySpacesHTML());
+    (state.view === 'all' ? allSpacesHTML() + unlimitedBuildersHTML(false) : dayBarHTML() + todaySpacesHTML());
 }
 
 function footerHTML() {
@@ -2069,8 +2138,28 @@ document.addEventListener('click', (event) => {
     case 'connect-whop': startWhopLogin(); break;
     case 'set-view':
       if (!isPro()) { lockToast('The All Spaces view'); return; }
+      viewDay = '';
       state.view = target.dataset.view === 'all' ? 'all' : 'today';
       persist();
+      break;
+    case 'set-day': {
+      const day = target.dataset.day || '';
+      if (!DAY_KEYS.includes(day)) break;
+      if (!canSwitchDays()) {
+        if (day !== todayDay()) lockToast('The day switcher');
+        break;
+      }
+      viewDay = day === todayDay() ? '' : day;
+      state.view = 'today';
+      state.quickWin = false;
+      render();
+      break;
+    }
+    case 'set-today':
+      if (!canSwitchDays()) break;
+      viewDay = '';
+      state.view = 'today';
+      render();
       break;
     case 'quickwin': toggleQuickWin(); break;
     case 'skip': skipToday(); break;
@@ -2256,6 +2345,7 @@ function initNativeShell() {
    ===================================================================== */
 function boot() {
   loadState();
+  viewDay = '';
   initNativeShell();
 
   const ownerStarted = applyOwnerParam();
