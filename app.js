@@ -506,12 +506,14 @@ function visibleSpaces() {
 }
 
 function scheduleFor(spaceId) {
-  if (!isPro()) return [];
-  if (isUnlimited()) {
-    const days = state.schedule[spaceId];
+  if (!isPro() && !ownerOn()) return [];
+  const days = state.schedule[spaceId];
+  if (isUnlimited() || ownerOn()) {
     return Array.isArray(days) ? days : [];
   }
-  return PRESET_SCHEDULE[spaceId] ? [...PRESET_SCHEDULE[spaceId]] : [];
+  /* Pro can change days for the 18 built-in rooms only. */
+  if (!PRESET_SCHEDULE[spaceId]) return [];
+  return Array.isArray(days) ? days : [...PRESET_SCHEDULE[spaceId]];
 }
 
 function dayColorKey(day) {
@@ -1232,19 +1234,29 @@ function setDayColor(dayKey, colorKey) {
 }
 
 function toggleItemDay(type, id, dayKey) {
-  if (!isUnlimited()) { lockToast('Flexible scheduling'); return; }
   if (!DAY_KEYS.includes(dayKey)) return;
   const toggle = (list) => (list.includes(dayKey) ? list.filter((d) => d !== dayKey) : [...list, dayKey]);
 
   if (type === 'space') {
-    const current = Array.isArray(state.schedule[id]) ? state.schedule[id] : [];
-    state.schedule[id] = toggle(current);
+    if (!isPro() && !ownerOn()) { lockToast('Flexible scheduling'); return; }
+    const full = isUnlimited() || ownerOn();
+    if (!full && !STANDARD_SPACES.some((s) => s.id === id)) {
+      lockToast('Custom spaces');
+      return;
+    }
+    const current = Array.isArray(state.schedule[id]) ? state.schedule[id] : (full ? [] : scheduleFor(id));
+    const next = toggle(current);
+    state.schedule[id] = full ? next : DAY_KEYS.filter((d) => next.includes(d));
   } else if (type === 'deep') {
+    if (!isUnlimited() && !ownerOn()) { lockToast('Flexible scheduling'); return; }
     const item = state.deepClean.find((d) => d.id === id);
     if (item) item.days = toggle(Array.isArray(item.days) ? item.days : []);
   } else if (type === 'project') {
+    if (!isUnlimited() && !ownerOn()) { lockToast('Flexible scheduling'); return; }
     const item = state.projects.find((p) => p.id === id);
     if (item) item.days = toggle(Array.isArray(item.days) ? item.days : []);
+  } else {
+    return;
   }
   saveState();
   render();
@@ -1883,6 +1895,18 @@ function dayColorRowsHTML() {
   </div>`).join('');
 }
 
+function proRoomDaysHTML() {
+  const rows = standardSpaces().map((space) => `<div class="color-item">
+    <span class="ci-name">${esc(space.name)}</span>
+    <div class="ci-days">${dayPickerHTML({ selected: scheduleFor(space.id), action: 'toggle-item-day', type: 'space', id: space.id })}</div>
+  </div>`).join('');
+  return `<details data-detail="pro-room-days" open>
+    <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Room days</summary>
+    <p class="sheet-note">18 standard rooms. Tap a day to add or remove it for that room.</p>
+    ${rows}
+  </details>`;
+}
+
 function itemColorRowHTML(type, id, name, colorKey, days, deletable) {
   return `<div class="color-item">
     <span class="ci-name">${esc(name)}${deletable ? '' : ''}</span>
@@ -1949,12 +1973,32 @@ function settingsHTML() {
     </div>`;
   }).join('');
 
+  const fullUltimate = isUnlimited() || ownerOn();
+  const roomDaysOpen = isPro() || ownerOn();
+
   const spaceRows = allSpaces().map((space) => `<div class="space-settings-block">${itemColorRowHTML(
     'space', space.id, space.name, spaceColorKey(space), scheduleFor(space.id), !!space.custom
   )}${spaceTaskDaysHTML(space)}</div>`).join('');
 
   const deepRows = (state.deepClean || []).map((d) => itemColorRowHTML('deep', d.id, d.name, d.color, d.days, true)).join('');
   const projectRows = (state.projects || []).map((p) => itemColorRowHTML('project', p.id, p.name, p.color, p.days, true)).join('');
+
+  const colorsDetailsHTML = `<details data-detail="day-colors" ${memory.openDetails.has('day-colors') ? 'open' : ''}>
+              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Day colors</summary>
+              ${dayColorRowsHTML()}
+            </details>
+            <details data-detail="space-colors" ${memory.openDetails.has('space-colors') ? 'open' : ''}>
+              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Space colors &amp; days</summary>
+              ${spaceRows}
+            </details>
+            ${deepRows ? `<details data-detail="deep-colors" ${memory.openDetails.has('deep-colors') ? 'open' : ''}>
+              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Deep clean colors &amp; days</summary>
+              ${deepRows}
+            </details>` : ''}
+            ${projectRows ? `<details data-detail="project-colors" ${memory.openDetails.has('project-colors') ? 'open' : ''}>
+              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Project colors &amp; days</summary>
+              ${projectRows}
+            </details>` : ''}`;
 
   const log = state.completedProjects || [];
   const logHTML = log.length
@@ -2080,28 +2124,27 @@ function settingsHTML() {
           ${isUnlimited() ? '' : lockedStripHTML('Special projects')}
         </section>
 
-        <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="colors">
-          <h3>Colors &amp; schedule <span class="tag">${isUnlimited() ? 'Ultimate' : 'Locked'}</span></h3>
-          <p class="sheet-note">Every day, space, task, deep clean task and project can have any color, on any day. Open Task days under a space to pick days for single tasks.</p>
-          <div class="${isUnlimited() ? '' : 'section-preview'}">
-            <details data-detail="day-colors" ${memory.openDetails.has('day-colors') ? 'open' : ''}>
-              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Day colors</summary>
-              ${dayColorRowsHTML()}
-            </details>
-            <details data-detail="space-colors" ${memory.openDetails.has('space-colors') ? 'open' : ''}>
-              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Space colors &amp; days</summary>
-              ${spaceRows}
-            </details>
-            ${deepRows ? `<details data-detail="deep-colors" ${memory.openDetails.has('deep-colors') ? 'open' : ''}>
-              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Deep clean colors &amp; days</summary>
-              ${deepRows}
-            </details>` : ''}
-            ${projectRows ? `<details data-detail="project-colors" ${memory.openDetails.has('project-colors') ? 'open' : ''}>
-              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Project colors &amp; days</summary>
-              ${projectRows}
-            </details>` : ''}
-          </div>
-          ${isUnlimited() ? '' : lockedStripHTML('Custom colors and flexible scheduling')}
+        <section class="sheet-section ${(fullUltimate || roomDaysOpen) ? '' : 'is-locked'}" data-sheet-section="colors">
+          <h3>Colors &amp; schedule <span class="tag">${fullUltimate ? 'Ultimate' : (roomDaysOpen ? 'Pro · room days' : 'Locked')}</span></h3>
+          <p class="sheet-note">${fullUltimate
+            ? 'Every day, space, task, deep clean task and project can have any color, on any day. Open Task days under a space to pick days for single tasks.'
+            : roomDaysOpen
+              ? 'Pick the days for each of the 18 standard rooms. Colors, task days, custom spaces, deep clean days and project days stay on Ultimate.'
+              : 'Every day, space, task, deep clean task and project can have any color, on any day. Open Task days under a space to pick days for single tasks.'}</p>
+          ${fullUltimate
+            ? `<div>${colorsDetailsHTML}</div>`
+            : roomDaysOpen
+              ? `${proRoomDaysHTML()}
+          <div class="locked-panel" style="align-items:flex-start; margin-top:12px">
+            <span class="lock-ico" aria-hidden="true">${ICON.lock}</span>
+            <div class="locked-body">
+              <h4>Colors, task days, deep clean days &amp; custom spaces are on Ultimate</h4>
+              <p>Day colors, space colors, per-task days, deep clean and project days, custom spaces and custom chores stay locked on Pro.</p>
+            </div>
+            ${upgradeBadgeHTML()}
+          </div>`
+              : `<div class="section-preview">${colorsDetailsHTML}</div>
+          ${lockedStripHTML('Custom colors and flexible scheduling')}`}
         </section>
 
         <section class="sheet-section ${isUnlimited() ? '' : 'is-locked'}" data-sheet-section="reset">
