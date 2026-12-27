@@ -30,13 +30,13 @@ const DAYS = [
   { key: 'sun', short: 'Sun', label: 'Sunday', long: 'Sunday' }
 ];
 
-/* Tier 2 preset weekly schedule (day colors are fixed in Tier 2) */
+/* Preset day colors (fixed for Pro, editable for Ultimate) */
 const PRESET_DAY_COLORS = {
   mon: 'yellow', tue: 'blue', wed: 'green', thu: 'purple',
   fri: 'orange', sat: 'red', sun: 'white'
 };
 
-/* Tier 2 preset: which spaces get weekly focus on which day */
+/* Old default room days. Only used to clear old saved defaults once. */
 const PRESET_SCHEDULE = {
   'kitchen-pantry': ['mon'],
   'dining': ['mon'],
@@ -59,81 +59,81 @@ const PRESET_SCHEDULE = {
 };
 
 /* 18 Standard Spaces: 8 Everyday Core + 10 Extra Spaces.
-   tasks: [label, cadence]  cadence = 'daily' | 'weekly' */
+   tasks: [label] — users choose what to do and when. */
 const STANDARD_SPACES = [
   /* ---------- Everyday Core Spaces (8) ---------- */
   {
     id: 'kitchen-pantry', name: 'Kitchen & Pantry', group: 'core', color: 'yellow',
     tasks: [
-      ['Wipe counters and stovetop', 'daily'],
-      ['Load or empty the dishwasher', 'daily'],
-      ['Take out kitchen trash', 'daily'],
-      ['Sweep kitchen floor', 'daily'],
-      ['Check pantry and toss expired food', 'weekly'],
-      ['Wipe cabinet fronts and handles', 'weekly']
+      ['Wipe counters and stovetop'],
+      ['Load or empty the dishwasher'],
+      ['Take out kitchen trash'],
+      ['Sweep kitchen floor'],
+      ['Check pantry and toss expired food'],
+      ['Wipe cabinet fronts and handles']
     ]
   },
   {
     id: 'dining', name: 'Dining Room', group: 'core', color: 'yellow',
     tasks: [
-      ['Clear and wipe the table', 'daily'],
-      ['Put away items that do not belong here', 'daily'],
-      ['Dust chairs and table legs', 'weekly'],
-      ['Vacuum under the table', 'weekly']
+      ['Clear and wipe the table'],
+      ['Put away items that do not belong here'],
+      ['Dust chairs and table legs'],
+      ['Vacuum under the table']
     ]
   },
   {
     id: 'living', name: 'Living Room', group: 'core', color: 'green',
     tasks: [
-      ['Pick up clutter and pillows', 'daily'],
-      ['Fold throws and fluff cushions', 'daily'],
-      ['Dust TV screen and surfaces', 'weekly'],
-      ['Vacuum or sweep the floor', 'weekly']
+      ['Pick up clutter and pillows'],
+      ['Fold throws and fluff cushions'],
+      ['Dust TV screen and surfaces'],
+      ['Vacuum or sweep the floor']
     ]
   },
   {
     id: 'primary-bed', name: 'Primary Bedroom', group: 'core', color: 'purple',
     tasks: [
-      ['Make the bed', 'daily'],
-      ['Put away clothes and shoes', 'daily'],
-      ['Dust nightstands and dresser', 'weekly'],
-      ['Change the bed sheets', 'weekly']
+      ['Make the bed'],
+      ['Put away clothes and shoes'],
+      ['Dust nightstands and dresser'],
+      ['Change the bed sheets']
     ]
   },
   {
     id: 'bedroom-2', name: 'Bedroom 2', group: 'core', color: 'purple',
     tasks: [
-      ['Make the bed', 'daily'],
-      ['Clear the floor and put clothes away', 'daily'],
-      ['Dust flat surfaces', 'weekly'],
-      ['Change the bed sheets', 'weekly']
+      ['Make the bed'],
+      ['Clear the floor and put clothes away'],
+      ['Dust flat surfaces'],
+      ['Change the bed sheets']
     ]
   },
   {
     id: 'primary-bath', name: 'Primary Bathroom', group: 'core', color: 'blue',
     tasks: [
-      ['Wipe the sink and counter', 'daily'],
-      ['Clear counter clutter and hang towels', 'daily'],
-      ['Scrub the toilet', 'weekly'],
-      ['Clean the mirror and shower', 'weekly']
+      ['Wipe the sink and counter'],
+      ['Clear counter clutter and hang towels'],
+      ['Scrub the toilet'],
+      ['Clean the mirror and shower']
     ]
   },
   {
     id: 'bathroom-2', name: 'Bathroom 2', group: 'core', color: 'blue',
     tasks: [
-      ['Wipe the sink and counter', 'daily'],
-      ['Hang fresh towels', 'daily'],
-      ['Scrub the toilet', 'weekly'],
-      ['Clean the mirror and tub', 'weekly']
+      ['Wipe the sink and counter'],
+      ['Hang fresh towels'],
+      ['Scrub the toilet'],
+      ['Clean the mirror and tub']
     ]
   },
   {
     id: 'laundry', name: 'Utility / Laundry Room', group: 'core', color: 'orange',
     tasks: [
-      ['Start or fold one load of laundry', 'daily'],
-      ['Clear the floor and counters', 'daily'],
-      ['Wipe washer lid and door', 'weekly'],
-      ['Sweep and mop the floor', 'weekly']
+      ['Start or fold one load of laundry'],
+      ['Clear the floor and counters'],
+      ['Wipe washer lid and door'],
+      ['Sweep and mop the floor']
     ]
   },
 
@@ -141,91 +141,91 @@ const STANDARD_SPACES = [
   {
     id: 'bedroom-3', name: 'Bedroom 3', group: 'extra', color: 'purple',
     tasks: [
-      ['Make the bed', 'daily'],
-      ['Clear the floor and put clothes away', 'daily'],
-      ['Dust flat surfaces', 'weekly'],
-      ['Change the bed sheets', 'weekly']
+      ['Make the bed'],
+      ['Clear the floor and put clothes away'],
+      ['Dust flat surfaces'],
+      ['Change the bed sheets']
     ]
   },
   {
     id: 'bedroom-4', name: 'Bedroom 4', group: 'extra', color: 'purple',
     tasks: [
-      ['Make the bed', 'daily'],
-      ['Clear the floor and put clothes away', 'daily'],
-      ['Dust flat surfaces', 'weekly'],
-      ['Change the bed sheets', 'weekly']
+      ['Make the bed'],
+      ['Clear the floor and put clothes away'],
+      ['Dust flat surfaces'],
+      ['Change the bed sheets']
     ]
   },
   {
     id: 'bedroom-5', name: 'Bedroom 5', group: 'extra', color: 'purple',
     tasks: [
-      ['Make the bed', 'daily'],
-      ['Clear the floor and put clothes away', 'daily'],
-      ['Dust flat surfaces', 'weekly'],
-      ['Change the bed sheets', 'weekly']
+      ['Make the bed'],
+      ['Clear the floor and put clothes away'],
+      ['Dust flat surfaces'],
+      ['Change the bed sheets']
     ]
   },
   {
     id: 'bedroom-6', name: 'Bedroom 6', group: 'extra', color: 'purple',
     tasks: [
-      ['Make the bed', 'daily'],
-      ['Clear the floor and put clothes away', 'daily'],
-      ['Dust flat surfaces', 'weekly'],
-      ['Change the bed sheets', 'weekly']
+      ['Make the bed'],
+      ['Clear the floor and put clothes away'],
+      ['Dust flat surfaces'],
+      ['Change the bed sheets']
     ]
   },
   {
     id: 'bathroom-3', name: 'Bathroom 3', group: 'extra', color: 'blue',
     tasks: [
-      ['Wipe the sink and counter', 'daily'],
-      ['Hang fresh towels', 'daily'],
-      ['Scrub the toilet', 'weekly'],
-      ['Clean the mirror and tub', 'weekly']
+      ['Wipe the sink and counter'],
+      ['Hang fresh towels'],
+      ['Scrub the toilet'],
+      ['Clean the mirror and tub']
     ]
   },
   {
     id: 'half-bath', name: 'Half Bath / Bathroom 4', group: 'extra', color: 'blue',
     tasks: [
-      ['Wipe the sink and counter', 'daily'],
-      ['Refresh the hand towel', 'daily'],
-      ['Scrub the toilet', 'weekly'],
-      ['Clean the mirror and floor', 'weekly']
+      ['Wipe the sink and counter'],
+      ['Refresh the hand towel'],
+      ['Scrub the toilet'],
+      ['Clean the mirror and floor']
     ]
   },
   {
     id: 'den', name: 'Den / Music Area', group: 'extra', color: 'green',
     tasks: [
-      ['Tidy cords and instruments', 'daily'],
-      ['Clear surfaces', 'daily'],
-      ['Dust shelves and speakers', 'weekly'],
-      ['Vacuum the rug or floor', 'weekly']
+      ['Tidy cords and instruments'],
+      ['Clear surfaces'],
+      ['Dust shelves and speakers'],
+      ['Vacuum the rug or floor']
     ]
   },
   {
     id: 'garage', name: 'Garage', group: 'extra', color: 'red',
     tasks: [
-      ['Clear the walkway', 'weekly'],
-      ['Sweep the bay floor', 'weekly'],
-      ['Sort recycling and boxes', 'weekly'],
-      ['Wipe the workbench', 'weekly']
+      ['Clear the walkway'],
+      ['Sweep the bay floor'],
+      ['Sort recycling and boxes'],
+      ['Wipe the workbench']
     ]
   },
   {
     id: 'outdoor', name: 'Outdoor & Patio', group: 'extra', color: 'red',
     tasks: [
-      ['Pick up outdoor clutter', 'daily'],
-      ['Water the plants', 'daily'],
-      ['Sweep the porch or patio', 'weekly'],
-      ['Wipe outdoor furniture', 'weekly']
+      ['Pick up outdoor clutter'],
+      ['Water the plants'],
+      ['Sweep the porch or patio'],
+      ['Wipe outdoor furniture']
     ]
   },
   {
     id: 'pet', name: 'Pet Care', group: 'extra', color: 'orange',
     tasks: [
-      ['Refresh food and water bowls', 'daily'],
-      ['Scoop litter or clean the pet area', 'daily'],
-      ['Wash pet bedding', 'weekly'],
-      ['Wipe bowls and floor mats', 'weekly']
+      ['Refresh food and water bowls'],
+      ['Scoop litter or clean the pet area'],
+      ['Wash pet bedding'],
+      ['Wipe bowls and floor mats']
     ]
   }
 ];

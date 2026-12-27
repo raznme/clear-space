@@ -345,12 +345,6 @@ function handleUpgradeClick() {
    ===================================================================== */
 const STORAGE_KEY = 'clearspace.v1';
 
-function defaultSchedule() {
-  const map = {};
-  Object.keys(PRESET_SCHEDULE).forEach((id) => { map[id] = [...PRESET_SCHEDULE[id]]; });
-  return map;
-}
-
 function defaultState() {
   return {
     version: 1,
@@ -362,7 +356,8 @@ function defaultState() {
     checks: {},
     dayColors: { ...PRESET_DAY_COLORS },
     spaceColors: {},
-    schedule: defaultSchedule(),
+    schedule: {},
+    scheduleVersion: 2,
     taskDays: {},
     customSpaces: [],
     customChores: {},
@@ -382,7 +377,22 @@ const memory = { celebrated: new Set(), openDetails: new Set() };
 function mergeState(base, saved) {
   const next = { ...base, ...saved };
   next.dayColors = { ...base.dayColors, ...(saved.dayColors || {}) };
-  next.schedule = { ...base.schedule, ...(saved.schedule || {}) };
+  next.schedule = (saved.schedule && typeof saved.schedule === 'object' && !Array.isArray(saved.schedule)) ? { ...saved.schedule } : {};
+  next.scheduleVersion = 2;
+  if (!saved.scheduleVersion) {
+    /* Old data copied PRESET_SCHEDULE into every room. A room with no days
+       picked now shows every day, so clear entries that are still the old
+       preset and keep any room the user changed. */
+    Object.keys(next.schedule).forEach((id) => {
+      const preset = PRESET_SCHEDULE[id];
+      const days = next.schedule[id];
+      if (preset && Array.isArray(days) && days.join(',') === preset.join(',')) delete next.schedule[id];
+    });
+  }
+  Object.keys(next.schedule).forEach((id) => {
+    const days = next.schedule[id];
+    next.schedule[id] = Array.isArray(days) ? DAY_KEYS.filter((d) => days.includes(d)) : [];
+  });
   next.music = { ...base.music, ...(saved.music || {}) };
   next.meta = { ...base.meta, ...(saved.meta || {}) };
   next.checks = saved.checks && typeof saved.checks === 'object' ? saved.checks : {};
@@ -465,26 +475,17 @@ function formatDate(d = new Date()) {
   }
 }
 
-/* Automatic resets: daily tasks each new day, everything recurring each
-   new ISO week. One-off projects keep their state until you reset. */
+/* Automatic reset: checked space tasks start fresh each new day.
+   Deep clean tasks and special projects keep their own state. */
 function runAutoResets() {
   const today = todayKey();
-  const week = isoWeekKey();
 
-  if (state.meta.lastWeekly !== week) {
-    state.checks = {};
-    state.meta.lastWeekly = week;
-    state.meta.lastDaily = today;
-  } else if (state.meta.lastDaily !== today) {
+  if (state.meta.lastDaily !== today) {
     Object.keys(state.checks).forEach((key) => {
-      if (key.startsWith('s:')) {
-        const [, spaceId, idx] = key.split(':');
-        const space = findSpace(spaceId);
-        const task = space && space.tasks[Number(idx)];
-        if (!task || task.cadence === 'daily') delete state.checks[key];
-      }
+      if (key.startsWith('s:')) delete state.checks[key];
     });
     state.meta.lastDaily = today;
+    state.meta.lastWeekly = isoWeekKey();
   }
 
   if (state.rollover && state.rollover.to < today && state.rollover.to !== today) {
@@ -499,7 +500,7 @@ function runAutoResets() {
 function standardSpaces() {
   return STANDARD_SPACES.map((s) => ({
     id: s.id, name: s.name, group: s.group, color: s.color,
-    tasks: s.tasks.map((t) => ({ label: t[0], cadence: t[1] })),
+    tasks: s.tasks.map((t) => ({ label: Array.isArray(t) ? t[0] : t })),
     custom: false
   }));
 }
@@ -510,14 +511,14 @@ function customSpaces() {
     name: s.name,
     group: 'extra',
     color: s.color || 'teal',
-    tasks: (s.tasks || []).map((t) => ({ label: t.label, cadence: t.cadence || 'weekly' })),
+    tasks: (s.tasks || []).map((t) => ({ label: typeof t === 'string' ? t : (t && t.label) || '' })).filter((t) => t.label),
     custom: true
   }));
 }
 
 /* Custom chores ("misc chores"): Ultimate only. Saved per space in
-   state.customChores = { spaceId: [{ id, label, cadence }] }. Old or odd
-   saved data is cleaned here, never trusted. */
+   state.customChores = { spaceId: [{ id, label }] }. Old or odd saved data
+   is cleaned here, never trusted. */
 function choresMap() {
   if (!state.customChores || typeof state.customChores !== 'object' || Array.isArray(state.customChores)) return {};
   return state.customChores;
@@ -530,8 +531,7 @@ function choresFor(spaceId) {
     .filter((c) => c && typeof c === 'object' && typeof c.label === 'string' && c.label.trim())
     .map((c, i) => ({
       id: typeof c.id === 'string' && c.id ? c.id : 'chore-legacy-' + i,
-      label: c.label.trim(),
-      cadence: c.cadence === 'daily' ? 'daily' : 'weekly'
+      label: c.label.trim()
     }));
 }
 
@@ -543,7 +543,7 @@ function withChores(space) {
     ...space,
     tasks: [
       ...space.tasks,
-      ...chores.map((c) => ({ label: c.label, cadence: c.cadence, custom: true, choreId: c.id }))
+      ...chores.map((c) => ({ label: c.label, custom: true, choreId: c.id }))
     ]
   };
 }
@@ -569,15 +569,13 @@ function visibleSpaces() {
   return pool.filter((s) => isSpaceEnabled(s.id));
 }
 
+/* Picked room days. [] means no days picked: the room shows every day. */
 function scheduleFor(spaceId) {
   if (!isPro() && !ownerOn()) return [];
-  const days = state.schedule[spaceId];
-  if (isUnlimited() || ownerOn()) {
-    return Array.isArray(days) ? days : [];
-  }
   /* Pro can change days for the 18 built-in rooms only. */
-  if (!PRESET_SCHEDULE[spaceId]) return [];
-  return Array.isArray(days) ? days : [...PRESET_SCHEDULE[spaceId]];
+  if (!(isUnlimited() || ownerOn()) && !STANDARD_SPACES.some((s) => s.id === spaceId)) return [];
+  const days = state.schedule[spaceId];
+  return Array.isArray(days) ? DAY_KEYS.filter((d) => days.includes(d)) : [];
 }
 
 function dayColorKey(day) {
@@ -644,7 +642,8 @@ function taskDaysFor(spaceId, index, task) {
   return rawTaskDays(taskScheduleKey(spaceId, index, task));
 }
 function tasksForSpaceOnDay(space, day) {
-  const roomScheduled = scheduleFor(space.id).includes(day);
+  const roomDays = scheduleFor(space.id);
+  const roomScheduled = roomDays.length === 0 || roomDays.includes(day); // no days picked = every day
   const entries = space.tasks.map((task, index) => ({ task, index }));
   if (!taskDaysFeatureOn()) return roomScheduled ? entries : [];
   return entries.filter(({ task, index }) => {
@@ -691,7 +690,7 @@ function todayModel(day = todayDay()) {
       const key = taskKey(space.id, index);
       push({
         type: 'task', key, spaceId: space.id, index,
-        label: task.label, cadence: task.cadence,
+        label: task.label,
         color, spaceName: space.name,
         checked: !!state.checks[key]
       });
@@ -706,7 +705,7 @@ function todayModel(day = todayDay()) {
         if (!deep) return;
         push({
           type: 'deep', key: deepKey(deep.id), id: deep.id,
-          label: deep.name, cadence: 'rolled forward',
+          label: deep.name, tag: 'rolled forward',
           color: colorOf(deep.color), spaceName: 'Deep cleaning',
           checked: !!state.checks[deepKey(deep.id)]
         });
@@ -715,7 +714,7 @@ function todayModel(day = todayDay()) {
         if (!project) return;
         push({
           type: 'project', key: 'p:' + project.id, id: project.id,
-          label: project.name, cadence: 'rolled forward',
+          label: project.name, tag: 'rolled forward',
           color: colorOf(project.color), spaceName: 'Special project',
           checked: !!project.done
         });
@@ -725,7 +724,7 @@ function todayModel(day = todayDay()) {
         const task = space.tasks[item.index];
         push({
           type: 'task', key: taskKey(space.id, item.index), spaceId: space.id, index: item.index,
-          label: task.label, cadence: task.cadence,
+          label: task.label,
           color: spaceColorHex(space), spaceName: space.name,
           checked: !!state.checks[taskKey(space.id, item.index)]
         });
@@ -739,7 +738,7 @@ function todayModel(day = todayDay()) {
     const key = deepKey(deep.id);
     push({
       type: 'deep', key, id: deep.id,
-      label: deep.name, cadence: 'deep clean',
+      label: deep.name, tag: 'deep clean',
       color: colorOf(deep.color), spaceName: 'Deep cleaning',
       checked: !!state.checks[key]
     });
@@ -750,7 +749,7 @@ function todayModel(day = todayDay()) {
     if (!isUnlimited() || !Array.isArray(project.days) || !project.days.includes(day)) return;
     push({
       type: 'project', key: 'p:' + project.id, id: project.id,
-      label: project.name, cadence: 'special project',
+      label: project.name, tag: 'special project',
       color: colorOf(project.color), spaceName: 'Special project',
       checked: !!project.done
     });
@@ -1198,11 +1197,10 @@ function addSpace(form) {
   const days = String(data.get('days') || '').split(',').filter((d) => DAY_KEYS.includes(d));
   const rawTasks = String(data.get('tasks') || '').split('\n').map((t) => t.trim()).filter(Boolean);
   if (!name) { toast('Add a space name first.'); return; }
-  if (!days.length) { toast('Pick at least one day.', 'Tap the day chips under the name.'); return; }
 
   const id = 'custom-' + Date.now().toString(36);
   const tasks = (rawTasks.length ? rawTasks : ['Tidy and reset this space', 'Put everything back in its home'])
-    .map((label, i) => ({ label, cadence: i < 2 ? 'daily' : 'weekly' }));
+    .map((label) => ({ label }));
 
   state.customSpaces.push({ id, name, color, tasks, days });
   state.schedule[id] = days;
@@ -1220,7 +1218,6 @@ function saveChoreFromForm(form) {
   const spaceId = String(form.dataset.space || '');
   const choreId = String(data.get('chore') || '');
   const label = String(data.get('label') || '').trim();
-  const cadence = String(data.get('cadence') || 'weekly') === 'daily' ? 'daily' : 'weekly';
   const space = findSpace(spaceId);
   if (!space) { choreEditor = null; render(); toast('That space is gone.'); return; }
   if (!label) { toast('Type the chore first.'); return; }
@@ -1231,10 +1228,10 @@ function saveChoreFromForm(form) {
     const item = list.find((c) => c && c.id === choreId);
     if (!item) { choreEditor = null; render(); toast('That chore is gone.'); return; }
     item.label = label;
-    item.cadence = cadence;
+    delete item.cadence;
     toast('Chore updated.', label);
   } else {
-    list.push({ id: 'chore-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), label, cadence });
+    list.push({ id: 'chore-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), label });
     toast('Chore added to ' + space.name + '.', label);
   }
   choreEditor = null;
@@ -1485,9 +1482,9 @@ function dayHeadHTML() {
 
   if (!isPro()) {
     return `<section class="day-head">
-      <p class="eyebrow">Free plan · ${esc(day.label)} ${esc(dateText)}</p>
+      <p class="eyebrow">Free plan · plain list</p>
       <h2>Your cleaning list</h2>
-      <p class="day-sub">All 18 standard spaces, ready to read. Everyday Core Spaces come first, Extra Spaces sit below.</p>
+      <p class="day-sub">All 18 standard spaces with their tasks, ready to read. Everyday Core Spaces come first, Extra Spaces sit below.</p>
     </section>`;
   }
 
@@ -1588,7 +1585,7 @@ function progressCardHTML() {
         <small>${progress.left === 0 ? (viewingToday ? 'All clear for today' : 'All clear for ' + esc(viewedDay)) : progress.left + ' small step' + (progress.left === 1 ? '' : 's') + ' left'}</small>
       </div>
     </div>
-    <div class="bar" role="progressbar" aria-valuenow="${progress.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Daily completion"><i style="width:${progress.pct}%"></i></div>
+    <div class="bar" role="progressbar" aria-valuenow="${progress.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Task completion"><i style="width:${progress.pct}%"></i></div>
     <p class="bar-note">${esc(line)}</p>
     <div class="action-row">
       ${viewingToday
@@ -1634,7 +1631,7 @@ function taskRowHTML(entry) {
     <span class="task-body">
       <span class="task-label" id="${id}">${esc(entry.label)}</span>
       ${entry.own ? '<span class="task-own-tag">Yours</span>' : ''}
-      ${entry.cadence ? `<span class="task-cadence">${esc(entry.cadence)}</span>` : ''}
+      ${entry.tag ? `<span class="task-cadence">${esc(entry.tag)}</span>` : ''}
     </span>
   </label>`;
   if (!entry.own || !entry.choreId) return labelHTML;
@@ -1661,16 +1658,11 @@ function choreFormHTML(space) {
     ? (choresFor(space.id).find((c) => c.id === choreEditor.choreId) || null)
     : null;
   const label = chore ? chore.label : '';
-  const cadence = chore ? chore.cadence : 'weekly';
   const inputId = 'chore-input-' + String(space.id).replace(/[^a-zA-Z0-9-]/g, '-');
   return `<form class="chore-form" data-form="chore" data-space="${esc(space.id)}">
     <input type="hidden" name="chore" value="${esc(chore ? chore.id : '')}" />
     <input type="text" id="${esc(inputId)}" name="label" maxlength="80" required autocomplete="off"
       placeholder="${chore ? 'Edit this chore' : 'Chore name, e.g. Water the plants'}" aria-label="Chore name" value="${esc(label)}" />
-    <select name="cadence" aria-label="How often">
-      <option value="daily" ${cadence === 'daily' ? 'selected' : ''}>Daily</option>
-      <option value="weekly" ${cadence === 'weekly' ? 'selected' : ''}>Weekly</option>
-    </select>
     <button type="submit" class="btn btn-small btn-primary">${chore ? 'Save' : 'Add'}</button>
     <button type="button" class="btn btn-small" data-action="close-chore-form">Cancel</button>
   </form>`;
@@ -1685,7 +1677,7 @@ function spaceCardHTML(space, options = {}) {
     const key = taskKey(space.id, index);
     return {
       type: 'task', key, spaceId: space.id, index,
-      label: task.label, cadence: task.cadence,
+      label: task.label,
       checked: isPro() && !!state.checks[key],
       readOnly,
       color: spaceColorHex(space),
@@ -1712,7 +1704,7 @@ function spaceCardHTML(space, options = {}) {
 function plainSpaceHTML(space, number) {
   return `<section class="plain-space">
     <h4><span class="num">${pad2(number)}</span>${esc(space.name)}</h4>
-    <ul>${space.tasks.map((task) => `<li>${esc(task.label)}<span class="task-cadence">${esc(task.cadence)}</span></li>`).join('')}</ul>
+    <ul>${space.tasks.map((task) => `<li>${esc(task.label)}</li>`).join('')}</ul>
   </section>`;
 }
 
@@ -1736,7 +1728,7 @@ function freeIntroHTML() {
     <div class="locked-body">
       <h4>Free plan: plain list, no pressure</h4>
       <ul class="locked-list">
-        <li>All 18 spaces with basic daily and weekly tasks</li>
+        <li>All 18 spaces with the tasks in each room, ready to read</li>
         <li>Interactive check-offs, progress and My Home Spaces need Pro</li>
         <li>Music Bar, Quick Win and the timer need Pro. Your own playlist, your own chores, custom colors and extra spaces need Ultimate</li>
       </ul>
@@ -1772,7 +1764,7 @@ function quickWinHTML() {
     </div>
     <div class="bar" role="progressbar" aria-valuenow="${progress.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Quick win progress"><i style="width:${progress.pct}%"></i></div>
     <p class="bar-note">${progress.pct === 100 ? 'Quick win complete. You still won today.' : 'Set the timer, do three small things, stop.'}</p>
-    <div class="tasks" style="margin-top:10px">${picks.map((pick) => taskRowHTML({ ...pick, cadence: pick.spaceName })).join('')}</div>
+    <div class="tasks" style="margin-top:10px">${picks.map((pick) => taskRowHTML({ ...pick, tag: pick.spaceName })).join('')}</div>
     <div class="action-row">
       <button type="button" class="btn btn-small btn-primary" data-action="quickwin">Back to today's list</button>
     </div>
@@ -1797,7 +1789,7 @@ function rolloverListHTML() {
       const key = taskKey(space.id, item.index);
       rows.push(taskRowHTML({
         type: 'task', key, spaceId: space.id, index: item.index,
-        label: task.label, cadence: 'rolled forward · ' + space.name,
+        label: task.label, tag: 'rolled forward · ' + space.name,
         checked: !!state.checks[key], color: spaceColorHex(space)
       }));
     } else if (item.type === 'deep') {
@@ -1805,7 +1797,7 @@ function rolloverListHTML() {
       if (!deep || deep.days.includes(todayDay())) return;
       rows.push(taskRowHTML({
         type: 'deep', key: deepKey(deep.id), id: deep.id,
-        label: deep.name, cadence: 'rolled forward · deep clean',
+        label: deep.name, tag: 'rolled forward · deep clean',
         checked: !!state.checks[deepKey(deep.id)], color: colorOf(deep.color)
       }));
     } else if (item.type === 'project') {
@@ -1813,7 +1805,7 @@ function rolloverListHTML() {
       if (!project || project.days.includes(todayDay())) return;
       rows.push(taskRowHTML({
         type: 'project', key: 'p:' + project.id, id: project.id,
-        label: project.name, cadence: 'rolled forward · project',
+        label: project.name, tag: 'rolled forward · project',
         checked: !!project.done, color: colorOf(project.color)
       }));
     }
@@ -1944,13 +1936,13 @@ function todaySpacesHTML() {
 
 function mainHTML() {
   if (!isPro()) {
-    return dayHeadHTML() + dayBarHTML() + freeIntroHTML() + freeListHTML();
+    return dayHeadHTML() + freeIntroHTML() + freeListHTML();
   }
   if (state.view === 'today' && state.quickWin) {
     return dayHeadHTML() + quickWinHTML();
   }
   return dayHeadHTML() + progressCardHTML() + viewSwitchHTML() +
-    (state.view === 'all' ? allSpacesHTML() + unlimitedBuildersHTML(false) : dayBarHTML() + todaySpacesHTML());
+    (state.view === 'all' ? allSpacesHTML() + unlimitedBuildersHTML(false) : (canSwitchDays() ? dayBarHTML() : '') + todaySpacesHTML());
 }
 
 function footerHTML() {
@@ -2002,7 +1994,7 @@ function proRoomDaysHTML() {
   </div>`).join('');
   return `<details data-detail="pro-room-days" open>
     <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Room days</summary>
-    <p class="sheet-note">18 standard rooms. Tap a day to add or remove it for that room.</p>
+    <p class="sheet-note">18 standard rooms. No days picked means the room shows every day. Tap a day to add or remove it for that room.</p>
     ${rows}
   </details>`;
 }
@@ -2029,7 +2021,7 @@ function spaceTaskDaysHTML(space) {
   const rows = space.tasks.map((task, index) => taskDaysRowHTML(space, task, index)).join('');
   return `<details class="task-days" data-detail="taskdays-${esc(space.id)}" ${memory.openDetails.has('taskdays-' + space.id) ? 'open' : ''}>
     <summary>Task days <small>${space.tasks.length} task${space.tasks.length === 1 ? '' : 's'}</small></summary>
-    <p class="td-note">No days picked means the task follows its room's days.</p>
+    <p class="td-note">No days picked means the task follows its room's days. A room with no days shows every day.</p>
     ${rows}
   </details>`;
 }
@@ -2246,7 +2238,7 @@ function settingsHTML() {
           <p class="sheet-note">${fullUltimate
             ? 'Every day, space, task, deep clean task and project can have any color, on any day. Open Task days under a space to pick days for single tasks.'
             : roomDaysOpen
-              ? 'Pick the days for each of the 18 standard rooms. Colors, task days, custom spaces, deep clean days and project days stay on Ultimate.'
+              ? 'Pick the days for each of the 18 standard rooms. No days picked means the room shows every day. Colors, task days, custom spaces, deep clean days and project days stay on Ultimate.'
               : 'Every day, space, task, deep clean task and project can have any color, on any day. Open Task days under a space to pick days for single tasks.'}</p>
           ${fullUltimate
             ? `<div>${colorsDetailsHTML}</div>`

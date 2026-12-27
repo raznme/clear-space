@@ -4,9 +4,11 @@ Clear Space is a cleaning and home organization web app. It is mobile-first and 
 
 ## What the app does
 
-- **Tier 1 Free:** a plain read-only list of all 18 standard spaces with basic daily and weekly tasks. No checkboxes, no colors, no tracking.
-- **Tier 2 Pro ($3.25/mo or $24.95/yr):** check-offs, daily progress, a celebration at 100%, automatic weekly reset, a guilt-free Skip / Roll Forward button, the 15-Minute Quick Win, a color-coded weekly schedule, My Home Spaces toggles, and a sticky Cleaning Music Bar with quick launches and a timer.
-- **Tier 3 Ultimate ($4.15/mo or $29.99/yr):** everything in Pro, plus your own embedded Spotify or YouTube Music playlist in the music bar, your own chores in every space, custom colors for days, spaces, deep clean tasks and projects, extra spaces, flexible scheduling, deep cleaning tasks, special projects, a smart reset and a Completed Projects log.
+- **Tier 1 Free:** a plain read-only list of all 18 standard spaces with the tasks in each room. No checkboxes, no colors, no tracking, no schedule.
+- **Tier 2 Pro ($3.25/mo or $24.95/yr):** check-offs, progress, a celebration at 100%, a fresh start each new day, a guilt-free Skip / Roll Forward button, the 15-Minute Quick Win, room days in Settings (which room shows on which day), My Home Spaces toggles, and a sticky Cleaning Music Bar with quick launches and a timer.
+- **Tier 3 Ultimate ($4.15/mo or $29.99/yr):** everything in Pro, plus your own embedded Spotify or YouTube Music playlist in the music bar, your own chores in every space, custom colors for days, spaces, deep clean tasks and projects, per-task days, extra spaces, flexible room days, deep cleaning tasks, special projects, a smart reset and a Completed Projects log.
+
+Users choose what to do and when. No task has a daily or weekly tag. A room with no days picked shows every day. Pro and Ultimate can pick days for a room. Ultimate can also pick days for single tasks and switch days in the Today view.
 
 Use the tier switcher in the top bar to preview each tier. All choices are saved in the browser with `localStorage`.
 
@@ -97,7 +99,7 @@ Whop handles the payment and the membership. In the app, the gift tier is read f
 | --- | --- |
 | `index.html` | Page shell and PWA tags |
 | `styles.css` | All styles |
-| `data.js` | The 18 spaces, their tasks, colors and the preset week |
+| `data.js` | The 18 spaces, their tasks, colors and day colors |
 | `app.js` | Tier check, state, storage, rendering and actions |
 | `manifest.webmanifest` | PWA manifest |
 | `sw.js` | Service worker for offline use |
