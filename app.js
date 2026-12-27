@@ -715,7 +715,7 @@ function todayModel(day = todayDay()) {
       push({
         type: 'task', key, spaceId: space.id, index,
         label: task.label,
-        color, spaceName: space.name,
+        color, spaceName: space.name, helpRoom: space.name,
         checked: !!state.checks[key]
       });
     });
@@ -729,7 +729,7 @@ function todayModel(day = todayDay()) {
         if (!deep) return;
         push({
           type: 'deep', key: deepKey(deep.id), id: deep.id,
-          label: deep.name, tag: 'rolled forward',
+          label: deep.name, tag: 'rolled forward', helpRoom: '',
           color: colorOf(deep.color), spaceName: 'Deep cleaning',
           checked: !!state.checks[deepKey(deep.id)]
         });
@@ -738,7 +738,7 @@ function todayModel(day = todayDay()) {
         if (!project) return;
         push({
           type: 'project', key: 'p:' + project.id, id: project.id,
-          label: project.name, tag: 'rolled forward',
+          label: project.name, tag: 'rolled forward', helpRoom: '',
           color: colorOf(project.color), spaceName: 'Special project',
           checked: !!project.done
         });
@@ -749,7 +749,7 @@ function todayModel(day = todayDay()) {
         push({
           type: 'task', key: taskKey(space.id, item.index), spaceId: space.id, index: item.index,
           label: task.label,
-          color: spaceColorHex(space), spaceName: space.name,
+          color: spaceColorHex(space), spaceName: space.name, helpRoom: space.name,
           checked: !!state.checks[taskKey(space.id, item.index)]
         });
       }
@@ -762,7 +762,7 @@ function todayModel(day = todayDay()) {
     const key = deepKey(deep.id);
     push({
       type: 'deep', key, id: deep.id,
-      label: deep.name, tag: 'deep clean',
+      label: deep.name, tag: 'deep clean', helpRoom: '',
       color: colorOf(deep.color), spaceName: 'Deep cleaning',
       checked: !!state.checks[key]
     });
@@ -773,7 +773,7 @@ function todayModel(day = todayDay()) {
     if (!isUnlimited() || !Array.isArray(project.days) || !project.days.includes(day)) return;
     push({
       type: 'project', key: 'p:' + project.id, id: project.id,
-      label: project.name, tag: 'special project',
+      label: project.name, tag: 'special project', helpRoom: '',
       color: colorOf(project.color), spaceName: 'Special project',
       checked: !!project.done
     });
@@ -848,6 +848,27 @@ const ICON = {
 
 const upgradeBadgeHTML = (label) =>
   `<button type="button" class="upgrade-badge" data-action="upgrade"><span class="spark" aria-hidden="true">✦</span>${esc(label || 'Upgrade on Whop')}</button>`;
+
+/* Small help links: a YouTube search for each task, a Google search for each room. */
+function youtubeHelpUrl(roomName, taskName) {
+  const words = ['how', 'to', 'clean'];
+  if (roomName) words.push(...String(roomName).trim().split(/\s+/).filter(Boolean));
+  if (taskName) words.push(...String(taskName).trim().split(/\s+/).filter(Boolean));
+  return 'https://www.youtube.com/results?' + new URLSearchParams({ search_query: words.join(' ') }).toString();
+}
+function googleRoomHelpUrl(roomName) {
+  const q = (String(roomName || '').trim() + ' cleaning ideas').trim();
+  return 'https://www.google.com/search?' + new URLSearchParams({ q }).toString();
+}
+function helpLinkHTML(href, label, ariaLabel) {
+  return `<a class="help-link" href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="${esc(ariaLabel)}" title="${esc(ariaLabel)}">${esc(label)}</a>`;
+}
+function taskHelpHTML(roomName, taskName) {
+  return helpLinkHTML(youtubeHelpUrl(roomName, taskName), 'How to', 'How to: ' + taskName + ' (YouTube search)');
+}
+function roomHelpHTML(roomName) {
+  return helpLinkHTML(googleRoomHelpUrl(roomName), 'Ideas', 'Cleaning and organizing ideas for ' + roomName + ' (Google search)');
+}
 
 function toast(title, detail) {
   const root = document.getElementById('toast-root');
@@ -1689,9 +1710,11 @@ function taskRowHTML(entry) {
       ${entry.tag ? `<span class="task-cadence">${esc(entry.tag)}</span>` : ''}
     </span>
   </label>`;
-  if (!entry.own || !entry.choreId) return labelHTML;
+  const helpHTML = taskHelpHTML(entry.helpRoom || '', entry.label);
+  if (!entry.own || !entry.choreId) return `<div class="task-row">${labelHTML}${helpHTML}</div>`;
   return `<div class="task-own-row">
     ${labelHTML}
+    ${helpHTML}
     <span class="chore-tools">
       <button type="button" class="icon-tiny" data-action="edit-chore" data-space="${esc(entry.spaceId)}" data-id="${esc(entry.choreId)}" aria-label="Edit ${esc(entry.label)}">✎</button>
       <button type="button" class="icon-tiny" data-action="delete-chore" data-space="${esc(entry.spaceId)}" data-id="${esc(entry.choreId)}" aria-label="Delete ${esc(entry.label)}">✕</button>
@@ -1738,6 +1761,7 @@ function spaceCardHTML(space, options = {}) {
       checked: isPro() && !!state.checks[key],
       readOnly,
       color: spaceColorHex(space),
+      helpRoom: space.name,
       own: isUnlimited() && !!task.custom,
       choreId: task.custom ? task.choreId : ''
     };
@@ -1751,6 +1775,7 @@ function spaceCardHTML(space, options = {}) {
       <h4 class="space-name">${esc(space.name)}</h4>
       ${days.length ? `<span class="space-day-chips">${days.map((d) => `<span class="mini-day">${esc((DAYS.find((x) => x.key === d) || {}).short || d)}</span>`).join('')}</span>` : ''}
       <span class="space-meta">${isPro() ? done + '/' + tasks.length : tasks.length + ' tasks'}</span>
+      ${roomHelpHTML(space.name)}
     </div>
     ${isPro() ? `<div class="mini-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>` : ''}
     <div class="tasks">${tasks.map(taskRowHTML).join('')}</div>
@@ -1760,16 +1785,16 @@ function spaceCardHTML(space, options = {}) {
 
 function plainSpaceHTML(space, number) {
   return `<section class="plain-space">
-    <h4><span class="num">${pad2(number)}</span>${esc(space.name)}</h4>
+    <h4><span class="num">${pad2(number)}</span>${esc(space.name)}${roomHelpHTML(space.name)}</h4>
     <ul class="plain-tasks">${space.tasks.map((task, index) => {
       const key = taskKey(space.id, index);
       const id = 'task-' + key.replace(/[^a-zA-Z0-9]/g, '-');
       const checked = !!state.checks[key];
-      return `<li><label class="task plain-task ${checked ? 'done' : ''}" style="--space-color:#C9C1B3">
+      return `<li><div class="task-row"><label class="task plain-task ${checked ? 'done' : ''}" style="--space-color:#C9C1B3">
         <input class="task-input" type="checkbox" ${checked ? 'checked' : ''} data-toggle="task" data-space="${esc(space.id)}" data-index="${index}" aria-labelledby="${id}" />
         <span class="task-check" aria-hidden="true"></span>
         <span class="task-body"><span class="task-label" id="${id}">${esc(task.label)}</span></span>
-      </label></li>`;
+      </label>${taskHelpHTML(space.name, task.label)}</div></li>`;
     }).join('')}</ul>
   </section>`;
 }
@@ -1833,7 +1858,7 @@ function quickWinHTML() {
     </div>
     <div class="bar" role="progressbar" aria-valuenow="${progress.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Quick win progress"><i style="width:${progress.pct}%"></i></div>
     <p class="bar-note">${progress.pct === 100 ? 'Quick win complete. You still won today.' : 'Set the timer, do three small things, stop.'}</p>
-    <div class="tasks" style="margin-top:10px">${picks.map((pick) => taskRowHTML({ ...pick, tag: pick.spaceName })).join('')}</div>
+    <div class="tasks" style="margin-top:10px">${picks.map((pick) => taskRowHTML({ ...pick, tag: pick.spaceName, helpRoom: pick.type === 'task' ? pick.spaceName : '' })).join('')}</div>
     <div class="action-row">
       <button type="button" class="btn btn-small btn-primary" data-action="quickwin">Back to today's list</button>
     </div>
@@ -1858,7 +1883,7 @@ function rolloverListHTML() {
       const key = taskKey(space.id, item.index);
       rows.push(taskRowHTML({
         type: 'task', key, spaceId: space.id, index: item.index,
-        label: task.label, tag: 'rolled forward · ' + space.name,
+        label: task.label, tag: 'rolled forward · ' + space.name, helpRoom: space.name,
         checked: !!state.checks[key], color: spaceColorHex(space)
       }));
     } else if (item.type === 'deep') {
@@ -1866,7 +1891,7 @@ function rolloverListHTML() {
       if (!deep || deep.days.includes(todayDay())) return;
       rows.push(taskRowHTML({
         type: 'deep', key: deepKey(deep.id), id: deep.id,
-        label: deep.name, tag: 'rolled forward · deep clean',
+        label: deep.name, tag: 'rolled forward · deep clean', helpRoom: '',
         checked: !!state.checks[deepKey(deep.id)], color: colorOf(deep.color)
       }));
     } else if (item.type === 'project') {
@@ -1874,7 +1899,7 @@ function rolloverListHTML() {
       if (!project || project.days.includes(todayDay())) return;
       rows.push(taskRowHTML({
         type: 'project', key: 'p:' + project.id, id: project.id,
-        label: project.name, tag: 'rolled forward · project',
+        label: project.name, tag: 'rolled forward · project', helpRoom: '',
         checked: !!project.done, color: colorOf(project.color)
       }));
     }
@@ -1908,7 +1933,7 @@ function deepProjectSectionsHTML(scheduledOnly) {
             <span class="item-sub">${item.days.length ? esc(dayNames(item.days)) : 'No day set'}</span>
           </span>
         </label>
-        <div class="item-tools"><button type="button" class="icon-tiny" data-action="delete-item" data-type="deep" data-id="${esc(item.id)}" aria-label="Delete deep clean task">✕</button></div>
+        <div class="item-tools">${taskHelpHTML('', item.name)}<button type="button" class="icon-tiny" data-action="delete-item" data-type="deep" data-id="${esc(item.id)}" aria-label="Delete deep clean task">✕</button></div>
       </div>`).join('')}</div>`;
   }
 
@@ -1923,7 +1948,7 @@ function deepProjectSectionsHTML(scheduledOnly) {
             <span class="item-sub">${item.days.length ? esc(dayNames(item.days)) : 'No day set'}</span>
           </span>
         </label>
-        <div class="item-tools"><button type="button" class="icon-tiny" data-action="delete-item" data-type="project" data-id="${esc(item.id)}" aria-label="Delete project">✕</button></div>
+        <div class="item-tools">${taskHelpHTML('', item.name)}<button type="button" class="icon-tiny" data-action="delete-item" data-type="project" data-id="${esc(item.id)}" aria-label="Delete project">✕</button></div>
       </div>`).join('')}</div>`;
   }
   return html;

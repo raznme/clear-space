@@ -10,6 +10,8 @@ Clear Space is a cleaning and home organization web app. It is mobile-first and 
 
 Users choose what to do and when. No task has a daily or weekly tag. On Pro, a room with no days picked shows every day and the room days set the schedule. On Ultimate, tasks are the only thing with days: a task with no days picked stays in the plan screens and does not show on Today, and a room shows on a day when at least one task is picked for that day. The Plan your week screen opens on the first open of a new week and is always available in Settings.
 
+Every task row has a small **How to** link that opens a YouTube search for that task. Every room header has an **Ideas** link that opens a Google search for cleaning or organizing that room. The links open in a new tab, work on all tiers, and need no login or account.
+
 Use the tier switcher in the top bar to preview each tier. All choices are saved in the browser with `localStorage`.
 
 ## Run it locally
