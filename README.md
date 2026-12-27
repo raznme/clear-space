@@ -16,6 +16,8 @@ A small pet card near the top of Today (and All Spaces) grows as tasks are check
 
 A small diary card sits under the pet card on Today and All Spaces. Pro saves one line a day and sees recent days. Ultimate and owner also pick a mood and read all past days. Only today can be edited; past days stay as written. Entries save on this device only. Free has no diary. Switch it on or off in Settings → Diary.
 
+Ultimate and owner get a small bonus game. When every task in a room is checked for that day, a small card after the room offers a quiet 15-second matching game (6 cards, 3 pairs). One game per room per day; closing it early still counts as playing for that day. Free and Pro never see it. Switch it on or off in Settings → Bonus game.
+
 Use the tier switcher in the top bar to preview each tier. All choices are saved in the browser with `localStorage`.
 
 ## Run it locally

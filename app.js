@@ -367,6 +367,7 @@ function defaultState() {
     music: { url: '', provider: '' },
     pet: { on: true, kind: '', name: '', extras: [], growth: 0, revealed: false },
     diary: { on: true, entries: {} },
+    game: { on: true, played: {} },
     meta: { lastDaily: '', lastWeekly: '', planWeek: '' },
     skips: {},
     rollover: null
@@ -398,6 +399,7 @@ function mergeState(base, saved) {
   next.music = { ...base.music, ...(saved.music || {}) };
   next.pet = normalizePet(saved.pet);
   next.diary = normalizeDiary(saved.diary);
+  next.game = normalizeGame(saved.game);
   next.meta = { ...base.meta, ...(saved.meta || {}) };
   if (typeof next.meta.planWeek !== 'string') next.meta.planWeek = '';
   if (typeof next.meta.lastDaily !== 'string') next.meta.lastDaily = '';
@@ -1201,6 +1203,187 @@ function diarySettingsHTML() {
       <button type="button" class="switch" role="switch" aria-checked="${state.diary.on}" aria-label="Show my diary" data-action="toggle-diary"></button>
     </div></div>
   </section>`;
+}
+
+/* =====================================================================
+   5d. Bonus game (Ultimate and owner only)
+   ===================================================================== */
+const GAME_PAIRS = [
+  { key: 'sparkle', label: 'Sparkle', emoji: '✨' },
+  { key: 'sponge', label: 'Sponge', emoji: '🧽' },
+  { key: 'plant', label: 'Plant', emoji: '🪴' }
+];
+
+function normalizeGame(saved) {
+  const base = { on: true, played: {} };
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return base;
+  const played = {};
+  const src = saved.played && typeof saved.played === 'object' && !Array.isArray(saved.played) ? saved.played : {};
+  Object.keys(src).forEach((key) => {
+    if (/^\d{4}-\d{2}-\d{2}:.+/.test(key) && src[key]) played[key] = true;
+  });
+  return { on: saved.on !== false, played };
+}
+
+function gameFeatureOn() {
+  return isUnlimited() || ownerOn();
+}
+function gameOn() {
+  return gameFeatureOn() && !!state.game && state.game.on !== false;
+}
+function gamePlayedKey(spaceId) {
+  return todayKey() + ':' + spaceId;
+}
+function gamePlayedToday(spaceId) {
+  return !!(state.game && state.game.played && state.game.played[gamePlayedKey(spaceId)]);
+}
+function markGamePlayed(spaceId) {
+  if (!spaceId) return;
+  if (!state.game || typeof state.game !== 'object') state.game = normalizeGame(null);
+  if (!state.game.played || typeof state.game.played !== 'object') state.game.played = {};
+  state.game.played[gamePlayedKey(spaceId)] = true;
+  saveState();
+}
+/* Tasks the room shows for today. Owner on Free preview uses the plain list tasks. */
+function gameRoomEntries(space) {
+  if (ownerOn() && !isPro()) return space.tasks.map((task, index) => ({ task, index }));
+  return tasksForSpaceOnDay(space, todayDay());
+}
+function bonusGameAvailableFor(space) {
+  if (!space || !gameOn()) return false;
+  if (!isViewingToday()) return false;
+  if (gamePlayedToday(space.id)) return false;
+  const entries = gameRoomEntries(space);
+  if (!entries.length) return false;
+  return entries.every(({ task, index }) => !!state.checks[taskKey(space.id, index)]);
+}
+function bonusCardHTML(space) {
+  if (!bonusGameAvailableFor(space)) return '';
+  return `<div class="bonus-card" data-bonus-space="${esc(space.id)}">
+    <span class="bonus-spark" aria-hidden="true">✨</span>
+    <div class="bonus-copy"><strong>Room done. Play a quick one?</strong><small>Match 3 pairs. About 15 seconds.</small></div>
+    <button type="button" class="btn btn-small btn-soft" data-action="open-game" data-space="${esc(space.id)}">Bonus game</button>
+  </div>`;
+}
+function gameSettingsHTML() {
+  return `<section class="sheet-section" data-sheet-section="game">
+    <h3>Bonus game <span class="tag">Ultimate</span></h3>
+    <p class="sheet-note">A small matching game can appear after you finish a room. One per room each day.</p>
+    <div class="toggle-list"><div class="toggle-row">
+      <span class="tr-name"><span aria-hidden="true">✨</span><span>Show bonus game</span></span>
+      <button type="button" class="switch" role="switch" aria-checked="${state.game.on}" aria-label="Show bonus game" data-action="toggle-game"></button>
+    </div></div>
+  </section>`;
+}
+function toggleGame() {
+  if (!gameFeatureOn()) return;
+  state.game.on = !state.game.on;
+  saveState();
+  render();
+  renderSheet();
+  toast(state.game.on ? 'Bonus game on.' : 'Bonus game off.', state.game.on ? 'Finish a room to see it.' : 'Played rooms are kept.');
+}
+
+/* Game modal state. One puzzle per opening; no points, no streaks. */
+let bonusGame = { open: false, spaceId: '', spaceName: '', cards: [], flipped: [], matched: [], won: false, locked: false, round: 0 };
+
+function shuffleList(list) {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+function ensureGameRoot() {
+  let root = document.getElementById('game-root');
+  if (!root) {
+    root = document.createElement('div');
+    root.id = 'game-root';
+    document.body.appendChild(root);
+  }
+  return root;
+}
+function bonusGameHTML() {
+  if (!bonusGame.open) return '';
+  const g = bonusGame;
+  const cards = g.cards.map((card, idx) => {
+    const isUp = g.flipped.includes(idx) || g.matched.includes(idx);
+    const isMatched = g.matched.includes(idx);
+    return `<button type="button" class="game-card ${isUp ? 'is-up' : ''} ${isMatched ? 'is-matched' : ''}" data-action="game-card" data-index="${idx}" aria-label="${isUp ? esc(card.label) : 'Hidden card'}" aria-pressed="${isUp}" ${isMatched ? 'disabled' : ''}>
+      <span class="game-face">${isUp ? card.emoji : '✦'}</span>
+    </button>`;
+  }).join('');
+  return `<div class="game-backdrop" data-action="close-game">
+    <div class="game-modal" role="dialog" aria-modal="true" aria-labelledby="game-title">
+      <div class="game-head">
+        <h3 id="game-title">Bonus game <small>${esc(g.spaceName)}</small></h3>
+        <button type="button" class="icon-btn" data-action="close-game" aria-label="Close game">${ICON.close}</button>
+      </div>
+      <p class="game-note">${g.won ? 'All pairs found. Nice eye!' : 'Find the 3 matching pairs.'}</p>
+      <div class="game-grid">${cards}</div>
+      ${g.won
+        ? `<div class="game-win"><p class="game-cheer">You matched them all! ✨</p><button type="button" class="btn btn-small btn-primary" data-action="close-game" data-done="1">Done</button></div>`
+        : `<div class="game-foot"><span class="game-progress">${g.matched.length / 2} of 3 pairs</span><button type="button" class="btn btn-small" data-action="close-game">Close</button></div>`}
+    </div>
+  </div>`;
+}
+function renderGame() {
+  const root = ensureGameRoot();
+  root.innerHTML = bonusGameHTML();
+}
+function openBonusGame(spaceId) {
+  if (!gameOn()) return;
+  const space = findSpace(spaceId);
+  if (!space) return;
+  if (!bonusGameAvailableFor(space)) return;
+  markGamePlayed(space.id);
+  const deck = shuffleList(GAME_PAIRS.flatMap((pair) => [{ ...pair }, { ...pair }]));
+  bonusGame = {
+    open: true, spaceId: space.id, spaceName: space.name,
+    cards: deck, flipped: [], matched: [], won: false, locked: false,
+    round: bonusGame.round + 1
+  };
+  renderGame();
+  render();
+}
+function flipGameCard(index) {
+  if (!bonusGame.open || bonusGame.locked || bonusGame.won) return;
+  if (!Number.isInteger(index) || index < 0 || index >= bonusGame.cards.length) return;
+  if (bonusGame.flipped.includes(index) || bonusGame.matched.includes(index)) return;
+  bonusGame.flipped.push(index);
+  if (bonusGame.flipped.length === 1) {
+    renderGame();
+    return;
+  }
+  const [a, b] = bonusGame.flipped;
+  if (bonusGame.cards[a].key === bonusGame.cards[b].key) {
+    bonusGame.matched.push(a, b);
+    bonusGame.flipped = [];
+    if (bonusGame.matched.length === bonusGame.cards.length) {
+      bonusGame.won = true;
+      renderGame();
+      confetti(28);
+    } else {
+      renderGame();
+    }
+  } else {
+    bonusGame.locked = true;
+    const round = bonusGame.round;
+    renderGame();
+    setTimeout(() => {
+      if (!bonusGame.open || bonusGame.round !== round) return;
+      bonusGame.flipped = [];
+      bonusGame.locked = false;
+      renderGame();
+    }, 700);
+  }
+}
+function closeBonusGame() {
+  if (!bonusGame.open) return;
+  bonusGame = { open: false, spaceId: '', spaceName: '', cards: [], flipped: [], matched: [], won: false, locked: false, round: bonusGame.round + 1 };
+  renderGame();
+  render();
 }
 
 /* =====================================================================
@@ -2159,6 +2342,7 @@ function spaceCardHTML(space, options = {}) {
     ${isPro() ? `<div class="mini-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>` : ''}
     <div class="tasks">${tasks.map(taskRowHTML).join('')}</div>
     ${isUnlimited() ? choreFootHTML(space) + choreFormHTML(space) : ''}
+    ${gameFeatureOn() ? bonusCardHTML(space) : ''}
   </article>`;
 }
 
@@ -2175,6 +2359,7 @@ function plainSpaceHTML(space, number) {
         <span class="task-body"><span class="task-label" id="${id}">${esc(task.label)}</span></span>
       </label>${taskHelpHTML(space.name, task.label)}</div></li>`;
     }).join('')}</ul>
+    ${gameFeatureOn() ? bonusCardHTML(space) : ''}
   </section>`;
 }
 
@@ -2605,6 +2790,8 @@ function settingsHTML() {
 
         ${diaryTier() === 'free' ? '' : diarySettingsHTML()}
 
+        ${gameFeatureOn() ? gameSettingsHTML() : ''}
+
         <section class="sheet-section" data-sheet-section="membership">
           <h3>Membership <span class="tag">${PREVIEW_ENABLED ? 'Preview' : 'Whop'}</span>${ownerOn() ? `<button type="button" class="tag" data-action="owner-off" style="margin-left:8px;background:var(--ink);color:var(--surface);border:0;cursor:pointer;font-family:inherit" aria-label="Turn off owner mode" title="Turn off owner mode">Owner ✕</button>` : ''}</h3>
           <p class="sheet-note">${esc(sourceLine)}</p>
@@ -2965,6 +3152,13 @@ document.addEventListener('click', (event) => {
     case 'toggle-pet-extra': togglePetExtra(target.dataset.extra || ''); break;
     case 'toggle-diary': toggleDiary(); break;
     case 'diary-mood': pickDiaryMood(target.dataset.mood || ''); break;
+    case 'toggle-game': toggleGame(); break;
+    case 'open-game': openBonusGame(target.dataset.space || ''); break;
+    case 'game-card': flipGameCard(Number(target.dataset.index)); break;
+    case 'close-game':
+      if (target.classList.contains('game-backdrop') && event.target !== target) return;
+      closeBonusGame();
+      break;
     case 'delete-item': deleteItem(target.dataset.type, target.dataset.id); break;
     case 'set-item-color': setItemColor(target.dataset.type, target.dataset.id, target.dataset.color); break;
     case 'set-day-color': setDayColor(target.dataset.day, target.dataset.color); break;
@@ -3044,7 +3238,8 @@ document.addEventListener('submit', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
-  if (weekPlan.open) closeWeekPlan();
+  if (bonusGame.open) closeBonusGame();
+  else if (weekPlan.open) closeWeekPlan();
   else if (sheet.open) closeSheet();
 });
 
@@ -3093,6 +3288,7 @@ function handleNativeOAuthReturn(rawUrl) {
 
 /* Android back button: close the top layer inside the app first, never close the app. */
 function handleNativeBack(info) {
+  if (bonusGame.open) { closeBonusGame(); return; }
   if (weekPlan.open) { closeWeekPlan(); return; }
   if (sheet.open) { closeSheet(); return; }
   if (choreEditor) { choreEditor = null; render(); return; }
