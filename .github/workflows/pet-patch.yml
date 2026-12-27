@@ -1,0 +1,25 @@
+name: Apply pet patch
+on:
+  push:
+    paths:
+      - '.ci/ready-pet.txt'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          cat .ci/g1 .ci/g2 .ci/g3 .ci/g4 | base64 -d | gzip -d > /tmp/all.diff
+          git apply /tmp/all.diff
+          node --check app.js
+          node --check sw.js
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app.js styles.css sw.js README.md
+          git commit -m "Add growing pet with stages, choices, extras and settings switch; bump service worker cache"
+          git push
