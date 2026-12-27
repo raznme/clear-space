@@ -366,6 +366,7 @@ function defaultState() {
     completedProjects: [],
     music: { url: '', provider: '' },
     pet: { on: true, kind: '', name: '', extras: [], growth: 0, revealed: false },
+    diary: { on: true, entries: {} },
     meta: { lastDaily: '', lastWeekly: '', planWeek: '' },
     skips: {},
     rollover: null
@@ -396,6 +397,7 @@ function mergeState(base, saved) {
   });
   next.music = { ...base.music, ...(saved.music || {}) };
   next.pet = normalizePet(saved.pet);
+  next.diary = normalizeDiary(saved.diary);
   next.meta = { ...base.meta, ...(saved.meta || {}) };
   if (typeof next.meta.planWeek !== 'string') next.meta.planWeek = '';
   if (typeof next.meta.lastDaily !== 'string') next.meta.lastDaily = '';
@@ -1023,6 +1025,181 @@ function petSettingsHTML() {
       <button type="button" class="switch" role="switch" aria-checked="${state.pet.on}" aria-label="Show my pet" data-action="toggle-pet"></button>
     </div></div>
     <div class="pet-settings-body">${body}</div>
+  </section>`;
+}
+
+/* =====================================================================
+   5c. Diary (Pro one line a day; Ultimate adds moods and all past days)
+   ===================================================================== */
+const DIARY_MOODS = [
+  { key: 'great', label: 'Great', emoji: '😊' },
+  { key: 'okay', label: 'Okay', emoji: '🙂' },
+  { key: 'tired', label: 'Tired', emoji: '😴' },
+  { key: 'hard', label: 'Hard', emoji: '🌧️' }
+];
+
+function normalizeDiary(saved) {
+  const base = { on: true, entries: {} };
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return base;
+  const entries = {};
+  const src = saved.entries && typeof saved.entries === 'object' && !Array.isArray(saved.entries) ? saved.entries : {};
+  Object.keys(src).forEach((key) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return;
+    const e = src[key];
+    if (!e || typeof e !== 'object') return;
+    const line = typeof e.line === 'string' ? e.line.trim().slice(0, 400) : '';
+    const mood = DIARY_MOODS.some((m) => m.key === e.mood) ? e.mood : '';
+    if (!line && !mood) return;
+    entries[key] = { line, mood, at: Number(e.at) || 0 };
+  });
+  return { on: saved.on !== false, entries };
+}
+
+/* Owner gets everything, like Ultimate. Free has no diary. */
+function diaryTier() {
+  if (isUnlimited() || ownerOn()) return 'unlimited';
+  if (isPro()) return 'pro';
+  return 'free';
+}
+function diaryOn() {
+  return diaryTier() !== 'free' && !!state.diary && state.diary.on !== false;
+}
+function diaryDateLabel(key) {
+  const parts = String(key).split('-').map(Number);
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  if (Number.isNaN(d.getTime())) return key;
+  try {
+    return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+  } catch (e) { return key; }
+}
+function diaryDraftForToday() {
+  const day = todayKey();
+  if (!diaryDraft || diaryDraft.day !== day) return null;
+  return diaryDraft;
+}
+function syncDiaryDraftFromDOM() {
+  const ta = document.getElementById('diary-line');
+  if (!ta) return;
+  const day = todayKey();
+  const entry = (state.diary.entries && state.diary.entries[day]) || { line: '', mood: '', at: 0 };
+  if (!diaryDraft || diaryDraft.day !== day) diaryDraft = { day, line: entry.line, mood: entry.mood || '' };
+  diaryDraft.line = ta.value;
+}
+function diarySavedState() {
+  const day = todayKey();
+  const entry = (state.diary.entries && state.diary.entries[day]) || { line: '', mood: '', at: 0 };
+  const draft = diaryDraftForToday();
+  const line = draft ? draft.line : entry.line;
+  const mood = diaryTier() === 'unlimited' ? (draft ? draft.mood : (entry.mood || '')) : '';
+  const dirty = draft ? (line !== entry.line || mood !== (entry.mood || '')) : false;
+  const saved = !!entry.at && !dirty && (!!entry.line || !!entry.mood);
+  return { entry, draft, line, mood, dirty, saved };
+}
+function refreshDiaryNote() {
+  const noteEl = document.querySelector('.diary-note');
+  if (!noteEl || !state.diary) return;
+  const info = diarySavedState();
+  noteEl.textContent = info.saved ? 'Saved' : (info.dirty ? 'Not saved yet' : '');
+  noteEl.classList.toggle('is-saved', info.saved);
+}
+function autoGrowDiary(el) {
+  if (!el) return;
+  el.style.height = 'auto';
+  if (el.scrollHeight) el.style.height = Math.min(160, Math.max(44, el.scrollHeight)) + 'px';
+}
+function pickDiaryMood(key) {
+  if (diaryTier() !== 'unlimited') return;
+  if (!DIARY_MOODS.some((m) => m.key === key)) return;
+  syncDiaryDraftFromDOM();
+  const day = todayKey();
+  const entry = (state.diary.entries && state.diary.entries[day]) || { line: '', mood: '', at: 0 };
+  if (!diaryDraft || diaryDraft.day !== day) diaryDraft = { day, line: entry.line, mood: entry.mood || '' };
+  diaryDraft.mood = diaryDraft.mood === key ? '' : key;
+  render();
+}
+function saveDiaryEntry(form) {
+  const tier = diaryTier();
+  if (tier === 'free') return;
+  const day = todayKey();
+  if (!state.diary || typeof state.diary !== 'object') state.diary = { on: true, entries: {} };
+  if (!state.diary.entries || typeof state.diary.entries !== 'object') state.diary.entries = {};
+  const entries = state.diary.entries;
+  const prev = entries[day] || { line: '', mood: '', at: 0 };
+  const data = new FormData(form);
+  const rawLine = data.get('line');
+  const line = String(rawLine == null ? '' : rawLine).replace(/\s+/g, ' ').trim().slice(0, 400);
+  const draftMood = diaryDraft && diaryDraft.day === day ? diaryDraft.mood : (prev.mood || '');
+  const mood = tier === 'unlimited' && DIARY_MOODS.some((m) => m.key === draftMood) ? draftMood : '';
+  diaryDraft = null;
+  if (!line && !mood) delete entries[day];
+  else entries[day] = { line, mood, at: Date.now() };
+  saveState();
+  render();
+  renderSheet();
+}
+function toggleDiary() {
+  if (diaryTier() === 'free') return;
+  state.diary.on = !state.diary.on;
+  saveState();
+  render();
+  renderSheet();
+  toast(state.diary.on ? 'Diary on.' : 'Diary hidden.', state.diary.on ? 'Your entries are back.' : 'Your entries are kept.');
+}
+function pastDiaryKeys(tier) {
+  const today = todayKey();
+  const entries = (state.diary && state.diary.entries) || {};
+  const keys = Object.keys(entries)
+    .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k) && k < today)
+    .sort()
+    .reverse();
+  return tier === 'unlimited' ? keys : keys.slice(0, 3);
+}
+function diaryPastHTML(tier) {
+  const keys = pastDiaryKeys(tier);
+  if (!keys.length) {
+    return `<p class="diary-empty">${tier === 'unlimited' ? 'Past days will show here.' : 'Your last few days will show here.'}</p>`;
+  }
+  const entries = state.diary.entries;
+  return `<div class="diary-past" aria-label="Past diary days">${keys.map((key) => {
+    const e = entries[key];
+    const mood = tier === 'unlimited' ? DIARY_MOODS.find((m) => m.key === e.mood) : null;
+    return `<div class="diary-past-item" data-diary-day="${esc(key)}">
+      <span class="diary-past-date">${esc(diaryDateLabel(key))}</span>
+      ${mood ? `<span class="diary-past-mood">${mood.emoji} ${esc(mood.label)}</span>` : ''}
+      ${e.line ? `<span class="diary-past-line">${esc(e.line)}</span>` : ''}
+    </div>`;
+  }).join('')}</div>`;
+}
+function diaryCardHTML() {
+  if (!diaryOn()) return '';
+  const tier = diaryTier();
+  const info = diarySavedState();
+  const moods = tier === 'unlimited'
+    ? `<div class="diary-moods" role="group" aria-label="Today's mood">${DIARY_MOODS.map((m) => `<button type="button" class="diary-mood ${info.mood === m.key ? 'is-active' : ''}" data-action="diary-mood" data-mood="${m.key}" aria-pressed="${info.mood === m.key}"><span aria-hidden="true">${m.emoji}</span>${esc(m.label)}</button>`).join('')}</div>`
+    : '';
+  const note = info.saved ? 'Saved' : (info.dirty ? 'Not saved yet' : '');
+  return `<section class="diary-card" data-diary-card data-diary-tier="${tier}">
+    <div class="diary-head"><h4>Diary</h4><span class="diary-sub">${tier === 'pro' ? 'One line a day' : 'Mood and notes'} · saved on this device</span></div>
+    <form class="diary-form" data-form="diary">
+      <textarea id="diary-line" name="line" rows="1" maxlength="400" placeholder="How did today feel?" aria-label="How did today feel?">${esc(info.line)}</textarea>
+      ${moods}
+      <div class="diary-actions">
+        <button type="submit" class="btn btn-small btn-primary">Save</button>
+        <span class="diary-note ${info.saved ? 'is-saved' : ''}" role="status">${note}</span>
+      </div>
+    </form>
+    ${diaryPastHTML(tier)}
+  </section>`;
+}
+function diarySettingsHTML() {
+  const tier = diaryTier();
+  return `<section class="sheet-section" data-sheet-section="diary">
+    <h3>Diary <span class="tag">${tier === 'unlimited' ? 'Ultimate' : 'Pro'}</span></h3>
+    <p class="sheet-note">A private note for each day, saved on this device only.</p>
+    <div class="toggle-list"><div class="toggle-row">
+      <span class="tr-name"><span aria-hidden="true">📔</span><span>Show my diary</span></span>
+      <button type="button" class="switch" role="switch" aria-checked="${state.diary.on}" aria-label="Show my diary" data-action="toggle-diary"></button>
+    </div></div>
   </section>`;
 }
 
@@ -2239,12 +2416,12 @@ function todaySpacesHTML() {
 
 function mainHTML() {
   if (!isPro()) {
-    return dayHeadHTML() + petCardHTML() + freeIntroHTML() + freeListHTML();
+    return dayHeadHTML() + petCardHTML() + diaryCardHTML() + freeIntroHTML() + freeListHTML();
   }
   if (state.view === 'today' && state.quickWin) {
-    return dayHeadHTML() + petCardHTML() + quickWinHTML();
+    return dayHeadHTML() + petCardHTML() + diaryCardHTML() + quickWinHTML();
   }
-  return dayHeadHTML() + petCardHTML() + progressCardHTML() + viewSwitchHTML() +
+  return dayHeadHTML() + petCardHTML() + diaryCardHTML() + progressCardHTML() + viewSwitchHTML() +
     (state.view === 'all' ? allSpacesHTML() + unlimitedBuildersHTML(false) : (canSwitchDays() ? dayBarHTML() : '') + todaySpacesHTML());
 }
 
@@ -2425,6 +2602,8 @@ function settingsHTML() {
         </section>` : ''}
 
         ${petSettingsHTML()}
+
+        ${diaryTier() === 'free' ? '' : diarySettingsHTML()}
 
         <section class="sheet-section" data-sheet-section="membership">
           <h3>Membership <span class="tag">${PREVIEW_ENABLED ? 'Preview' : 'Whop'}</span>${ownerOn() ? `<button type="button" class="tag" data-action="owner-off" style="margin-left:8px;background:var(--ink);color:var(--surface);border:0;cursor:pointer;font-family:inherit" aria-label="Turn off owner mode" title="Turn off owner mode">Owner ✕</button>` : ''}</h3>
@@ -2650,6 +2829,7 @@ function renderSheet() {
    11. Render root
    ===================================================================== */
 let choreEditor = null;
+let diaryDraft = null;
 let musicDraft = '';
 let musicFormOpen = false;
 let playerOpen = window.innerWidth >= 700;
@@ -2661,6 +2841,7 @@ function render() {
   root.innerHTML = headerHTML() + '<div class="shell">' + musicBarHTML() +
     '<main id="main" tabindex="-1">' + mainHTML() + '</main>' + footerHTML() + '</div>';
   paintTimer();
+  autoGrowDiary(document.getElementById('diary-line'));
   syncHeaderHeight();
   if (sheet.open) renderSheet();
   else if (weekPlan.open) renderWeekPlan();
@@ -2782,6 +2963,8 @@ document.addEventListener('click', (event) => {
     case 'toggle-pet': togglePet(); break;
     case 'pick-pet': pickPet(target.dataset.kind || ''); break;
     case 'toggle-pet-extra': togglePetExtra(target.dataset.extra || ''); break;
+    case 'toggle-diary': toggleDiary(); break;
+    case 'diary-mood': pickDiaryMood(target.dataset.mood || ''); break;
     case 'delete-item': deleteItem(target.dataset.type, target.dataset.id); break;
     case 'set-item-color': setItemColor(target.dataset.type, target.dataset.id, target.dataset.color); break;
     case 'set-day-color': setDayColor(target.dataset.day, target.dataset.color); break;
@@ -2827,6 +3010,11 @@ document.addEventListener('change', (event) => {
 
 document.addEventListener('input', (event) => {
   if (event.target && event.target.id === 'music-url') musicDraft = event.target.value;
+  if (event.target && event.target.id === 'diary-line') {
+    syncDiaryDraftFromDOM();
+    refreshDiaryNote();
+    autoGrowDiary(event.target);
+  }
 });
 
 document.addEventListener('submit', (event) => {
@@ -2849,6 +3037,8 @@ document.addEventListener('submit', (event) => {
     redeemGiftCode(data.get('code'));
   } else if (kind === 'pet-name') {
     savePetName(data.get('name'));
+  } else if (kind === 'diary') {
+    saveDiaryEntry(form);
   }
 });
 

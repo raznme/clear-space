@@ -1,5 +1,5 @@
 /* Clear Space service worker — offline app shell for PWA installs. */
-const CACHE = 'clear-space-v14';
+const CACHE = 'clear-space-v15';
 const ASSETS = [
   './',
   './index.html',

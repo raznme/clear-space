@@ -14,6 +14,8 @@ Every task row has a small **How to** link that opens a YouTube search for that 
 
 A small pet card near the top of Today (and All Spaces) grows as tasks are checked off: Baby, Little, Big, Grown. Free has one mystery pet; Pro picks from cat, dog or plant; Ultimate and owner pick any pet, name it and add extras. Switch it on or off in Settings → Pet. Growth and name stay saved, and weekly resets keep growth. The pet is on by default for all tiers.
 
+A small diary card sits under the pet card on Today and All Spaces. Pro saves one line a day and sees recent days. Ultimate and owner also pick a mood and read all past days. Only today can be edited; past days stay as written. Entries save on this device only. Free has no diary. Switch it on or off in Settings → Diary.
+
 Use the tier switcher in the top bar to preview each tier. All choices are saved in the browser with `localStorage`.
 
 ## Run it locally

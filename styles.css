@@ -820,6 +820,29 @@ details[open] summary { margin-bottom: 6px; }
 .pet-settings-body .sheet-note { margin-top: 8px; margin-bottom: 0; }
 @media (prefers-reduced-motion: reduce) { .pet-card.is-happy .pet-emoji, .pet-heart { animation: none; } }
 
+/* Diary card */
+.diary-card { padding: 10px 12px; margin: 0 0 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; }
+.diary-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.diary-head h4 { margin: 0; font-family: var(--font-display); font-size: 15px; letter-spacing: -.2px; color: var(--ink); }
+.diary-sub { font-size: 10.5px; color: var(--muted); }
+.diary-form { display: flex; flex-direction: column; gap: 7px; }
+#diary-line { width: 100%; min-height: 44px; max-height: 160px; resize: none; padding: 8px 10px; border: 1px solid var(--line); border-radius: 11px; background: #FBF9F5; color: var(--ink); font: inherit; font-size: 13px; line-height: 1.4; overflow-y: auto; box-sizing: border-box; }
+#diary-line::placeholder { color: var(--muted); }
+#diary-line:focus { outline: none; border-color: var(--ink); }
+.diary-moods { display: flex; flex-wrap: wrap; gap: 5px; }
+.diary-mood { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; font-size: 11.5px; cursor: pointer; }
+.diary-mood span { font-size: 13px; line-height: 1; }
+.diary-mood.is-active { border-color: var(--ink); background: var(--ink); color: var(--surface); }
+.diary-actions { display: flex; align-items: center; gap: 8px; }
+.diary-note { font-size: 11px; color: var(--muted); }
+.diary-note.is-saved { color: #3F7A52; font-weight: 600; }
+.diary-past { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line); display: grid; gap: 6px; max-height: 190px; overflow-y: auto; }
+.diary-empty { margin: 0; font-size: 11.5px; color: var(--muted); }
+.diary-past-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12px; color: var(--ink); }
+.diary-past-date { flex: none; font-size: 10.5px; font-weight: 650; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); }
+.diary-past-mood { flex: none; font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; }
+.diary-past-line { flex: 1 1 100%; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+
 /* Weekly plan screen (Ultimate) */
 .week-plan .wp-rooms { display: grid; gap: 12px; }
 .wp-room { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface); }
