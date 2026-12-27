@@ -508,6 +508,10 @@ main { display: block; }
   background: var(--ink-soft);
 }
 .plain-space li .task-cadence { margin-left: 6px; }
+.plain-space ul.plain-tasks { margin-left: 0; }
+.plain-space ul.plain-tasks li { padding: 1px 0; }
+.plain-space ul.plain-tasks li::before { content: none; }
+.plain-task .task-label { font-size: 13.5px; }
 .free-note {
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius-lg);
@@ -771,6 +775,13 @@ details[open] summary { margin-bottom: 6px; }
 .field-row .btn { flex: none; }
 
 .plan-grid { display: grid; gap: 8px; grid-template-columns: 1fr; }
+
+/* Weekly plan screen (Ultimate) */
+.week-plan .wp-rooms { display: grid; gap: 12px; }
+.wp-room { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--surface); }
+.wp-room h4 { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 650; margin-bottom: 2px; }
+.wp-room .task-day-row { border-bottom: 1px solid var(--line); padding-bottom: 7px; }
+.wp-room .task-day-row:last-child { border-bottom: 0; padding-bottom: 2px; }
 
 /* Gift code */
 .gift-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }

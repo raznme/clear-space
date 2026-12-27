@@ -4,11 +4,11 @@ Clear Space is a cleaning and home organization web app. It is mobile-first and 
 
 ## What the app does
 
-- **Tier 1 Free:** a plain read-only list of all 18 standard spaces with the tasks in each room. No checkboxes, no colors, no tracking, no schedule.
+- **Tier 1 Free:** a plain list of all 18 standard spaces with the tasks in each room, with check boxes. A weekly reset gives a cheer and confetti with the number of tasks finished that week. No colors, no tracking, no schedule.
 - **Tier 2 Pro ($3.25/mo or $24.95/yr):** check-offs, progress, a celebration at 100%, a fresh start each new day, a guilt-free Skip / Roll Forward button, the 15-Minute Quick Win, room days in Settings (which room shows on which day), My Home Spaces toggles, and a sticky Cleaning Music Bar with quick launches and a timer.
-- **Tier 3 Ultimate ($4.15/mo or $29.99/yr):** everything in Pro, plus your own embedded Spotify or YouTube Music playlist in the music bar, your own chores in every space, custom colors for days, spaces, deep clean tasks and projects, per-task days, extra spaces, flexible room days, deep cleaning tasks, special projects, a smart reset and a Completed Projects log.
+- **Tier 3 Ultimate ($4.15/mo or $29.99/yr):** everything in Pro, plus your own embedded Spotify or YouTube Music playlist in the music bar, your own chores in every space, custom colors for days, spaces, deep clean tasks and projects, per-task days, extra spaces, deep cleaning tasks, special projects, a smart reset, a Completed Projects log, and the Plan your week screen.
 
-Users choose what to do and when. No task has a daily or weekly tag. A room with no days picked shows every day. Pro and Ultimate can pick days for a room. Ultimate can also pick days for single tasks and switch days in the Today view.
+Users choose what to do and when. No task has a daily or weekly tag. On Pro, a room with no days picked shows every day and the room days set the schedule. On Ultimate, tasks are the only thing with days: a task with no days picked stays in the plan screens and does not show on Today, and a room shows on a day when at least one task is picked for that day. The Plan your week screen opens on the first open of a new week and is always available in Settings.
 
 Use the tier switcher in the top bar to preview each tier. All choices are saved in the browser with `localStorage`.
 

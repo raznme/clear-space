@@ -365,14 +365,14 @@ function defaultState() {
     projects: [],
     completedProjects: [],
     music: { url: '', provider: '' },
-    meta: { lastDaily: '', lastWeekly: '' },
+    meta: { lastDaily: '', lastWeekly: '', planWeek: '' },
     skips: {},
     rollover: null
   };
 }
 
 let state = defaultState();
-const memory = { celebrated: new Set(), openDetails: new Set() };
+const memory = { celebrated: new Set(), openDetails: new Set(), pendingFreeReward: 0 };
 
 function mergeState(base, saved) {
   const next = { ...base, ...saved };
@@ -395,6 +395,9 @@ function mergeState(base, saved) {
   });
   next.music = { ...base.music, ...(saved.music || {}) };
   next.meta = { ...base.meta, ...(saved.meta || {}) };
+  if (typeof next.meta.planWeek !== 'string') next.meta.planWeek = '';
+  if (typeof next.meta.lastDaily !== 'string') next.meta.lastDaily = '';
+  if (typeof next.meta.lastWeekly !== 'string') next.meta.lastWeekly = '';
   next.checks = saved.checks && typeof saved.checks === 'object' ? saved.checks : {};
   next.skips = saved.skips && typeof saved.skips === 'object' ? saved.skips : {};
   ['disabledSpaces', 'customSpaces', 'deepClean', 'projects', 'completedProjects'].forEach((k) => {
@@ -475,17 +478,35 @@ function formatDate(d = new Date()) {
   }
 }
 
-/* Automatic reset: checked space tasks start fresh each new day.
-   Deep clean tasks and special projects keep their own state. */
+/* Automatic resets. Free and Ultimate checks clear each new week; Pro checks
+   clear each new day. Deep clean tasks and special projects keep their state. */
 function runAutoResets() {
   const today = todayKey();
-
-  if (state.meta.lastDaily !== today) {
+  const week = isoWeekKey();
+  const clearSpaceChecks = () => {
     Object.keys(state.checks).forEach((key) => {
       if (key.startsWith('s:')) delete state.checks[key];
     });
+  };
+
+  if (taskDaysFeatureOn()) {
+    if (state.meta.lastWeekly !== week) {
+      clearSpaceChecks();
+      state.meta.lastWeekly = week;
+      state.meta.lastDaily = today;
+    }
+  } else if (isPro()) {
+    if (state.meta.lastDaily !== today) {
+      clearSpaceChecks();
+      state.meta.lastDaily = today;
+      state.meta.lastWeekly = week;
+    }
+  } else if (state.meta.lastWeekly !== week) {
+    const finished = Object.keys(state.checks).filter((key) => key.startsWith('s:') && state.checks[key]).length;
+    if (finished > 0) memory.pendingFreeReward = finished;
+    clearSpaceChecks();
+    state.meta.lastWeekly = week;
     state.meta.lastDaily = today;
-    state.meta.lastWeekly = isoWeekKey();
   }
 
   if (state.rollover && state.rollover.to < today && state.rollover.to !== today) {
@@ -569,11 +590,11 @@ function visibleSpaces() {
   return pool.filter((s) => isSpaceEnabled(s.id));
 }
 
-/* Picked room days. [] means no days picked: the room shows every day. */
+/* Picked room days. Pro only: Ultimate and owner pick days per task instead.
+   [] means no days picked: the room shows every day. */
 function scheduleFor(spaceId) {
-  if (!isPro() && !ownerOn()) return [];
-  /* Pro can change days for the 18 built-in rooms only. */
-  if (!(isUnlimited() || ownerOn()) && !STANDARD_SPACES.some((s) => s.id === spaceId)) return [];
+  if (ownerOn() || !isPro() || isUnlimited()) return [];
+  if (!STANDARD_SPACES.some((s) => s.id === spaceId)) return [];
   const days = state.schedule[spaceId];
   return Array.isArray(days) ? DAY_KEYS.filter((d) => days.includes(d)) : [];
 }
@@ -623,7 +644,8 @@ function dateForDay(dayKey) {
   const delta = (targetIdx - todayIdx + 7) % 7;
   return new Date(now.getFullYear(), now.getMonth(), now.getDate() + delta);
 }
-/* Per-task days (Ultimate). Empty or missing = follow the room's days. */
+/* Per-task days (Ultimate and owner). Tasks are the only thing with days.
+   Empty or missing = not scheduled: listed only in the planning screens. */
 function taskDaysFeatureOn() {
   return isUnlimited() || ownerOn();
 }
@@ -642,15 +664,17 @@ function taskDaysFor(spaceId, index, task) {
   return rawTaskDays(taskScheduleKey(spaceId, index, task));
 }
 function tasksForSpaceOnDay(space, day) {
-  const roomDays = scheduleFor(space.id);
-  const roomScheduled = roomDays.length === 0 || roomDays.includes(day); // no days picked = every day
   const entries = space.tasks.map((task, index) => ({ task, index }));
-  if (!taskDaysFeatureOn()) return roomScheduled ? entries : [];
-  return entries.filter(({ task, index }) => {
-    const picked = taskDaysFor(space.id, index, task);
-    if (picked.length) return picked.includes(day);
-    return roomScheduled;
-  });
+  if (taskDaysFeatureOn()) {
+    /* Ultimate and owner: a task shows only on its picked days. */
+    return entries.filter(({ task, index }) => taskDaysFor(space.id, index, task).includes(day));
+  }
+  if (isPro()) {
+    /* Pro: room days. No days picked means the room shows every day. */
+    const roomDays = scheduleFor(space.id);
+    return (roomDays.length === 0 || roomDays.includes(day)) ? entries : [];
+  }
+  return entries;
 }
 function spacesForDay(day) {
   return visibleSpaces().filter((s) => tasksForSpaceOnDay(s, day).length > 0);
@@ -840,7 +864,7 @@ function toast(title, detail) {
 }
 
 function confetti(count = 34) {
-  if (!isPro() || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const root = document.getElementById('confetti-root');
   if (!root) return;
   const palette = ['#E9B949', '#4F86C6', '#5C9E6B', '#8C72B8', '#DD8A45', '#CF6B60', '#1C1915', '#DED7C9'];
@@ -1017,6 +1041,7 @@ function clearGiftCode() {
 }
 
 function openSheet(scrollTo) {
+  if (weekPlan.open) closeWeekPlan();
   sheet.open = true;
   sheet.scrollTarget = scrollTo || '';
   renderSheet();
@@ -1036,8 +1061,40 @@ function closeSheet() {
   sheet.open = false;
   sheet.scrollTarget = '';
   const rootEl = document.getElementById('sheet-root');
+  if (rootEl && !weekPlan.open) rootEl.innerHTML = '';
+  document.body.style.overflow = weekPlan.open ? 'hidden' : '';
+}
+
+/* Weekly planning screen (Ultimate). It reads and changes the same task days
+   as Settings > Colors & schedule > Task days. */
+const weekPlan = { open: false };
+
+function openWeekPlan() {
+  if (!taskDaysFeatureOn()) return;
+  if (sheet.open) {
+    sheet.open = false;
+    sheet.scrollTarget = '';
+  }
+  weekPlan.open = true;
+  renderWeekPlan();
+  document.body.style.overflow = 'hidden';
+}
+
+function closeWeekPlan() {
+  weekPlan.open = false;
+  const rootEl = document.getElementById('sheet-root');
   if (rootEl) rootEl.innerHTML = '';
-  document.body.style.overflow = '';
+  document.body.style.overflow = sheet.open ? 'hidden' : '';
+}
+
+/* Show the plan screen on the first open of a new week for Ultimate and owner. */
+function maybeAutoWeekPlan() {
+  if (!taskDaysFeatureOn()) return;
+  const week = isoWeekKey();
+  if (state.meta.planWeek === week) return;
+  state.meta.planWeek = week;
+  saveState();
+  openWeekPlan();
 }
 
 function toggleSpace(id) {
@@ -1061,7 +1118,7 @@ function checkTask(spaceId, index, checked) {
   if (checked) state.checks[key] = true; else delete state.checks[key];
   saveState();
 
-  if (checked) {
+  if (checked && isPro()) {
     const remaining = space.tasks.filter((_t, i) => !state.checks[taskKey(spaceId, i)]).length;
     const dayStamp = todayKey();
     if (remaining === 0 && !memory.celebrated.has(dayStamp + ':' + spaceId)) {
@@ -1334,15 +1391,14 @@ function toggleItemDay(type, id, dayKey) {
   const toggle = (list) => (list.includes(dayKey) ? list.filter((d) => d !== dayKey) : [...list, dayKey]);
 
   if (type === 'space') {
-    if (!isPro() && !ownerOn()) { lockToast('Flexible scheduling'); return; }
-    const full = isUnlimited() || ownerOn();
-    if (!full && !STANDARD_SPACES.some((s) => s.id === id)) {
+    /* Room days are a Pro feature only. Ultimate uses task days. */
+    if (ownerOn() || !isPro() || isUnlimited()) { lockToast('Room days'); return; }
+    if (!STANDARD_SPACES.some((s) => s.id === id)) {
       lockToast('Custom spaces');
       return;
     }
-    const current = Array.isArray(state.schedule[id]) ? state.schedule[id] : (full ? [] : scheduleFor(id));
-    const next = toggle(current);
-    state.schedule[id] = full ? next : DAY_KEYS.filter((d) => next.includes(d));
+    const current = Array.isArray(state.schedule[id]) ? state.schedule[id] : [];
+    state.schedule[id] = DAY_KEYS.filter((d) => toggle(current).includes(d));
   } else if (type === 'deep') {
     if (!isUnlimited() && !ownerOn()) { lockToast('Flexible scheduling'); return; }
     const item = state.deepClean.find((d) => d.id === id);
@@ -1373,7 +1429,6 @@ function toggleTaskDay(spaceId, key, dayKey) {
   else delete state.taskDays[key];
   saveState();
   render();
-  renderSheet();
 }
 
 function deleteItem(type, id) {
@@ -1671,7 +1726,9 @@ function choreFormHTML(space) {
 function spaceCardHTML(space, options = {}) {
   const readOnly = !isViewingToday();
   const taskEntries = options.showDays
-    ? space.tasks.map((task, index) => ({ task, index }))
+    ? (taskDaysFeatureOn()
+        ? space.tasks.map((task, index) => ({ task, index })).filter(({ task, index }) => taskDaysFor(space.id, index, task).length > 0)
+        : space.tasks.map((task, index) => ({ task, index })))
     : tasksForSpaceOnDay(space, activeDay());
   const tasks = taskEntries.map(({ task, index }) => {
     const key = taskKey(space.id, index);
@@ -1704,7 +1761,16 @@ function spaceCardHTML(space, options = {}) {
 function plainSpaceHTML(space, number) {
   return `<section class="plain-space">
     <h4><span class="num">${pad2(number)}</span>${esc(space.name)}</h4>
-    <ul>${space.tasks.map((task) => `<li>${esc(task.label)}</li>`).join('')}</ul>
+    <ul class="plain-tasks">${space.tasks.map((task, index) => {
+      const key = taskKey(space.id, index);
+      const id = 'task-' + key.replace(/[^a-zA-Z0-9]/g, '-');
+      const checked = !!state.checks[key];
+      return `<li><label class="task plain-task ${checked ? 'done' : ''}" style="--space-color:#C9C1B3">
+        <input class="task-input" type="checkbox" ${checked ? 'checked' : ''} data-toggle="task" data-space="${esc(space.id)}" data-index="${index}" aria-labelledby="${id}" />
+        <span class="task-check" aria-hidden="true"></span>
+        <span class="task-body"><span class="task-label" id="${id}">${esc(task.label)}</span></span>
+      </label></li>`;
+    }).join('')}</ul>
   </section>`;
 }
 
@@ -1728,8 +1794,8 @@ function freeIntroHTML() {
     <div class="locked-body">
       <h4>Free plan: plain list, no pressure</h4>
       <ul class="locked-list">
-        <li>All 18 spaces with the tasks in each room, ready to read</li>
-        <li>Interactive check-offs, progress and My Home Spaces need Pro</li>
+        <li>All 18 spaces with their tasks. Check tasks off as you go</li>
+        <li>Progress, room days and My Home Spaces need Pro</li>
         <li>Music Bar, Quick Win and the timer need Pro. Your own playlist, your own chores, custom colors and extra spaces need Ultimate</li>
       </ul>
     </div>
@@ -1744,7 +1810,10 @@ function restCardHTML(dayKey = todayDay()) {
     <p class="eyebrow" style="justify-content:center"><span class="day-dot" style="background:${dayColorHex(day.key)}"></span>${esc(day.label)}</p>
     <h3>Light reset &amp; rest</h3>
     <p>${dayKey === 'sun' ? 'Sunday is for a slow reset. Fluff a cushion, water a plant, then stop.' : (isToday ? 'Nothing is scheduled today. That is a valid plan.' : `Nothing is scheduled on ${esc(day.label)}. That is a valid plan.`)}</p>
-    <button type="button" class="btn btn-small" data-action="set-view" data-view="all">Open all spaces</button>
+    <div class="action-row">
+      ${taskDaysFeatureOn() ? '<button type="button" class="btn btn-small btn-primary" data-action="open-week-plan">Plan your week</button>' : ''}
+      <button type="button" class="btn btn-small" data-action="set-view" data-view="all">Open all spaces</button>
+    </div>
   </div>`;
 }
 
@@ -1905,7 +1974,14 @@ function shortDate(iso) {
 }
 
 function allSpacesHTML() {
-  const spaces = visibleSpaces();
+  let spaces = visibleSpaces();
+  if (taskDaysFeatureOn()) {
+    /* Ultimate and owner: only tasks with picked days are listed outside planning. */
+    spaces = spaces.filter((s) => s.tasks.some((task, index) => taskDaysFor(s.id, index, task).length > 0));
+    if (!spaces.length) {
+      return `<div class="empty-block"><strong>No tasks planned yet.</strong>Open Plan your week and pick days for the tasks you want to do.<div class="action-row"><button type="button" class="btn btn-small btn-primary" data-action="open-week-plan">Plan your week</button></div></div>`;
+    }
+  }
   if (!spaces.length) {
     return `<div class="empty-block"><strong>All spaces are switched off.</strong>Open Settings → My Home Spaces and switch on the rooms you have.</div>`;
   }
@@ -2004,7 +2080,7 @@ function itemColorRowHTML(type, id, name, colorKey, days, deletable) {
     <span class="ci-name">${esc(name)}${deletable ? '' : ''}</span>
     ${itemSwatchesHTML(type, id, colorKey)}
     ${deletable ? `<button type="button" class="icon-tiny" data-action="delete-item" data-type="${type}" data-id="${esc(id)}" aria-label="Remove ${esc(name)}">✕</button>` : ''}
-    <div class="ci-days">${dayPickerHTML({ selected: days, action: 'toggle-item-day', type, id })}</div>
+    ${Array.isArray(days) ? `<div class="ci-days">${dayPickerHTML({ selected: days, action: 'toggle-item-day', type, id })}</div>` : ''}
   </div>`;
 }
 
@@ -2021,7 +2097,7 @@ function spaceTaskDaysHTML(space) {
   const rows = space.tasks.map((task, index) => taskDaysRowHTML(space, task, index)).join('');
   return `<details class="task-days" data-detail="taskdays-${esc(space.id)}" ${memory.openDetails.has('taskdays-' + space.id) ? 'open' : ''}>
     <summary>Task days <small>${space.tasks.length} task${space.tasks.length === 1 ? '' : 's'}</small></summary>
-    <p class="td-note">No days picked means the task follows its room's days. A room with no days shows every day.</p>
+    <p class="td-note">Pick days for each task. A task with no days stays in the planning list and does not show on Today. A room shows on a day when at least one task is picked for that day.</p>
     ${rows}
   </details>`;
 }
@@ -2075,7 +2151,7 @@ function settingsHTML() {
   const roomDaysOpen = isPro() || ownerOn();
 
   const spaceRows = allSpaces().map((space) => `<div class="space-settings-block">${itemColorRowHTML(
-    'space', space.id, space.name, spaceColorKey(space), scheduleFor(space.id), !!space.custom
+    'space', space.id, space.name, spaceColorKey(space), fullUltimate ? null : scheduleFor(space.id), !!space.custom
   )}${spaceTaskDaysHTML(space)}</div>`).join('');
 
   const deepRows = (state.deepClean || []).map((d) => itemColorRowHTML('deep', d.id, d.name, d.color, d.days, true)).join('');
@@ -2086,7 +2162,7 @@ function settingsHTML() {
               ${dayColorRowsHTML()}
             </details>
             <details data-detail="space-colors" ${memory.openDetails.has('space-colors') ? 'open' : ''}>
-              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">Space colors &amp; days</summary>
+              <summary style="font-size:12.5px;font-weight:650;padding:6px 0">${fullUltimate ? 'Space colors' : 'Space colors &amp; days'}</summary>
               ${spaceRows}
             </details>
             ${deepRows ? `<details data-detail="deep-colors" ${memory.openDetails.has('deep-colors') ? 'open' : ''}>
@@ -2114,6 +2190,12 @@ function settingsHTML() {
         <button type="button" class="icon-btn" data-action="close-sheet" aria-label="Close settings">${ICON.close}</button>
       </div>
       <div class="sheet-body">
+
+        ${taskDaysFeatureOn() ? `<section class="sheet-section" data-sheet-section="week-plan">
+          <h3>Plan your week <span class="tag">Ultimate</span></h3>
+          <p class="sheet-note">Pick days for each task. Change your week plan any time.</p>
+          <button type="button" class="btn btn-small btn-primary" data-action="open-week-plan">Plan your week</button>
+        </section>` : ''}
 
         <section class="sheet-section" data-sheet-section="membership">
           <h3>Membership <span class="tag">${PREVIEW_ENABLED ? 'Preview' : 'Whop'}</span>${ownerOn() ? `<button type="button" class="tag" data-action="owner-off" style="margin-left:8px;background:var(--ink);color:var(--surface);border:0;cursor:pointer;font-family:inherit" aria-label="Turn off owner mode" title="Turn off owner mode">Owner ✕</button>` : ''}</h3>
@@ -2236,7 +2318,7 @@ function settingsHTML() {
         <section class="sheet-section ${(fullUltimate || roomDaysOpen) ? '' : 'is-locked'}" data-sheet-section="colors">
           <h3>Colors &amp; schedule <span class="tag">${fullUltimate ? 'Ultimate' : (roomDaysOpen ? 'Pro · room days' : 'Locked')}</span></h3>
           <p class="sheet-note">${fullUltimate
-            ? 'Every day, space, task, deep clean task and project can have any color, on any day. Open Task days under a space to pick days for single tasks.'
+            ? 'Give spaces, deep clean tasks, projects and days any color. Open Task days under a room to pick days for single tasks. Rooms are not scheduled on Ultimate: a room shows on a day when at least one task is picked for that day.'
             : roomDaysOpen
               ? 'Pick the days for each of the 18 standard rooms. No days picked means the room shows every day. Colors, task days, custom spaces, deep clean days and project days stay on Ultimate.'
               : 'Every day, space, task, deep clean task and project can have any color, on any day. Open Task days under a space to pick days for single tasks.'}</p>
@@ -2284,10 +2366,46 @@ function settingsHTML() {
   </div>`;
 }
 
+function weekPlanHTML() {
+  const rooms = allSpaces().map((space) => {
+    const rows = space.tasks.map((task, index) => taskDaysRowHTML(space, task, index)).join('');
+    return `<section class="wp-room">
+        <h4><span class="space-dot" style="background:${spaceColorHex(space)}" aria-hidden="true"></span>${esc(space.name)}</h4>
+        ${rows}
+      </section>`;
+  }).join('');
+  return `<div class="sheet-backdrop" data-action="close-week-plan">
+    <div class="sheet week-plan" role="dialog" aria-modal="true" aria-labelledby="week-plan-title">
+      <div class="sheet-head">
+        <h2 id="week-plan-title">Plan your week</h2>
+        <button type="button" class="btn btn-small btn-primary" data-action="close-week-plan">Done</button>
+      </div>
+      <div class="sheet-body">
+        <p class="sheet-note">Pick the days for each task, then tap Done. Your picks from last week are filled in. A task with no days stays here and does not show on Today.</p>
+        <div class="wp-rooms">${rooms}</div>
+        <div class="field-row" style="justify-content:flex-end">
+          <button type="button" class="btn btn-small btn-primary" data-action="close-week-plan">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderWeekPlan() {
+  const root = document.getElementById('sheet-root');
+  if (!root) return;
+  if (!weekPlan.open) { if (!sheet.open) root.innerHTML = ''; return; }
+  const previous = root.querySelector('.week-plan');
+  const scrollTop = previous ? previous.scrollTop : 0;
+  root.innerHTML = weekPlanHTML();
+  const panel = root.querySelector('.week-plan');
+  if (panel) panel.scrollTop = scrollTop;
+}
+
 function renderSheet() {
   const root = document.getElementById('sheet-root');
   if (!root) return;
-  if (!sheet.open) { root.innerHTML = ''; return; }
+  if (!sheet.open) { if (!weekPlan.open) root.innerHTML = ''; return; }
   const previous = root.querySelector('.sheet');
   const scrollTop = previous ? previous.scrollTop : 0;
   root.querySelectorAll('details[data-detail]').forEach((el) => {
@@ -2316,6 +2434,7 @@ function render() {
   paintTimer();
   syncHeaderHeight();
   if (sheet.open) renderSheet();
+  else if (weekPlan.open) renderWeekPlan();
 }
 
 function syncHeaderHeight() {
@@ -2353,8 +2472,14 @@ document.addEventListener('click', (event) => {
     closeSheet();
     return;
   }
+  if (action === 'close-week-plan') {
+    if (target.classList.contains('sheet-backdrop') && event.target !== target) return;
+    closeWeekPlan();
+    return;
+  }
 
   switch (action) {
+    case 'open-week-plan': openWeekPlan(); break;
     case 'set-tier': setPreviewTier(target.dataset.tier); break;
     case 'owner-off': turnOffOwner(); break;
     case 'clear-gift': clearGiftCode(); break;
@@ -2494,7 +2619,9 @@ document.addEventListener('submit', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && sheet.open) closeSheet();
+  if (event.key !== 'Escape') return;
+  if (weekPlan.open) closeWeekPlan();
+  else if (sheet.open) closeSheet();
 });
 
 /* PWA install prompt */
@@ -2542,6 +2669,7 @@ function handleNativeOAuthReturn(rawUrl) {
 
 /* Android back button: close the top layer inside the app first, never close the app. */
 function handleNativeBack(info) {
+  if (weekPlan.open) { closeWeekPlan(); return; }
   if (sheet.open) { closeSheet(); return; }
   if (choreEditor) { choreEditor = null; render(); return; }
   if (musicFormOpen) { musicFormOpen = false; render(); return; }
@@ -2603,6 +2731,14 @@ function boot() {
 
   runAutoResets();
   render();
+
+  if (memory.pendingFreeReward) {
+    const count = memory.pendingFreeReward;
+    memory.pendingFreeReward = 0;
+    confetti(40);
+    toast('You finished ' + count + ' task' + (count === 1 ? '' : 's') + ' this week.', 'Nice work!');
+  }
+  maybeAutoWeekPlan();
 
   if (ownerStarted) {
     toast('Owner mode on.', 'Tap the tier switcher to test each tier. Tap the Owner badge in Settings to turn it off.');
