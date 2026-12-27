@@ -12,6 +12,8 @@ Users choose what to do and when. No task has a daily or weekly tag. On Pro, a r
 
 Every task row has a small **How to** link that opens a YouTube search for that task. Every room header has an **Ideas** link that opens a Google search for cleaning or organizing that room. The links open in a new tab, work on all tiers, and need no login or account.
 
+A small pet card near the top of Today (and All Spaces) grows as tasks are checked off: Baby, Little, Big, Grown. Free has one mystery pet; Pro picks from cat, dog or plant; Ultimate and owner pick any pet, name it and add extras. Switch it on or off in Settings → Pet. Growth and name stay saved, and weekly resets keep growth. The pet is on by default for all tiers.
+
 Use the tier switcher in the top bar to preview each tier. All choices are saved in the browser with `localStorage`.
 
 ## Run it locally

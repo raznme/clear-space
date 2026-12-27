@@ -365,6 +365,7 @@ function defaultState() {
     projects: [],
     completedProjects: [],
     music: { url: '', provider: '' },
+    pet: { on: true, kind: '', name: '', extras: [], growth: 0, revealed: false },
     meta: { lastDaily: '', lastWeekly: '', planWeek: '' },
     skips: {},
     rollover: null
@@ -372,7 +373,7 @@ function defaultState() {
 }
 
 let state = defaultState();
-const memory = { celebrated: new Set(), openDetails: new Set(), pendingFreeReward: 0 };
+const memory = { celebrated: new Set(), openDetails: new Set(), pendingFreeReward: 0, petHappy: false };
 
 function mergeState(base, saved) {
   const next = { ...base, ...saved };
@@ -394,6 +395,7 @@ function mergeState(base, saved) {
     next.schedule[id] = Array.isArray(days) ? DAY_KEYS.filter((d) => days.includes(d)) : [];
   });
   next.music = { ...base.music, ...(saved.music || {}) };
+  next.pet = normalizePet(saved.pet);
   next.meta = { ...base.meta, ...(saved.meta || {}) };
   if (typeof next.meta.planWeek !== 'string') next.meta.planWeek = '';
   if (typeof next.meta.lastDaily !== 'string') next.meta.lastDaily = '';
@@ -831,6 +833,200 @@ function quickWinPicks() {
 }
 
 /* =====================================================================
+   5b. Pet (Ultimate extra; lighter versions on Free and Pro)
+   ===================================================================== */
+const PETS = [
+  { key: 'cat', label: 'Cat', emoji: '🐱' },
+  { key: 'dog', label: 'Dog', emoji: '🐶' },
+  { key: 'plant', label: 'Plant', emoji: '🪴' },
+  { key: 'bunny', label: 'Bunny', emoji: '🐰' },
+  { key: 'fish', label: 'Fish', emoji: '🐠' }
+];
+const PRO_PET_KEYS = ['cat', 'dog', 'plant'];
+const PET_EXTRAS = [
+  { key: 'bed', label: 'Bed', emoji: '🛏️' },
+  { key: 'garden', label: 'Garden', emoji: '🌿' },
+  { key: 'toy', label: 'Toy', emoji: '🧸' },
+  { key: 'cushion', label: 'Cushion', emoji: '🛋️' }
+];
+const PET_STAGES = [
+  { key: 'baby', label: 'Baby', min: 0 },
+  { key: 'little', label: 'Little', min: 3 },
+  { key: 'big', label: 'Big', min: 7 },
+  { key: 'grown', label: 'Grown', min: 12 }
+];
+
+function normalizePet(saved) {
+  const base = { on: true, kind: '', name: '', extras: [], growth: 0, revealed: false };
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return base;
+  const kind = PETS.some((p) => p.key === saved.kind) ? saved.kind : '';
+  const growth = Math.max(0, Math.floor(Number(saved.growth) || 0));
+  const name = typeof saved.name === 'string' ? saved.name.trim().slice(0, 24) : '';
+  const extras = Array.isArray(saved.extras)
+    ? PET_EXTRAS.map((e) => e.key).filter((k) => saved.extras.includes(k))
+    : [];
+  return { on: saved.on !== false, kind, name, extras, growth, revealed: saved.revealed === true || !!kind };
+}
+
+/* Owner gets everything, like Ultimate. */
+function petTier() {
+  if (isUnlimited() || ownerOn()) return 'unlimited';
+  if (isPro()) return 'pro';
+  return 'free';
+}
+function petAllowedKeys() {
+  return petTier() === 'pro' ? PRO_PET_KEYS : PETS.map((p) => p.key);
+}
+function petByKey(key) {
+  return PETS.find((p) => p.key === key) || PETS[0];
+}
+function petDisplayKey() {
+  const saved = state.pet.kind;
+  const allowed = petAllowedKeys();
+  if (allowed.includes(saved)) return saved;
+  if (petTier() === 'free' && PETS.some((p) => p.key === saved)) return saved;
+  return allowed[0];
+}
+function petStageInfo(growth) {
+  const g = Math.max(0, Math.floor(Number(growth) || 0));
+  let idx = 0;
+  PET_STAGES.forEach((s, i) => { if (g >= s.min) idx = i; });
+  const stage = PET_STAGES[idx];
+  const next = PET_STAGES[idx + 1] || null;
+  const pct = next ? Math.round(((g - stage.min) / (next.min - stage.min)) * 100) : 100;
+  return {
+    index: idx, label: stage.label, nextLabel: next ? next.label : '',
+    remaining: next ? Math.max(0, next.min - g) : 0,
+    pct: Math.max(0, Math.min(100, pct))
+  };
+}
+function ensurePetRevealed() {
+  if (petTier() !== 'free' || state.pet.revealed) return;
+  const pick = PETS[Math.floor(Math.random() * PETS.length)] || PETS[0];
+  state.pet.kind = pick.key;
+  state.pet.revealed = true;
+  saveState();
+  toast('Your mystery pet is a ' + pick.label + '!', 'Check off tasks to help it grow.');
+}
+/* Each newly checked task adds one point. Growth is never taken away. */
+function addPetGrowth(amount = 1) {
+  if (!state.pet || typeof state.pet !== 'object') state.pet = normalizePet(null);
+  const before = petStageInfo(state.pet.growth).index;
+  state.pet.growth = Math.max(0, Math.floor(Number(state.pet.growth) || 0)) + amount;
+  const after = petStageInfo(state.pet.growth);
+  memory.petHappy = true;
+  setTimeout(() => {
+    memory.petHappy = false;
+    const el = document.querySelector('.pet-card');
+    if (el) el.classList.remove('is-happy');
+  }, 900);
+  if (after.index > before) {
+    toast('Your pet is ' + after.label + ' now.', 'Every checked task helps it grow.');
+  }
+}
+function togglePet() {
+  state.pet.on = !state.pet.on;
+  saveState();
+  render();
+  renderSheet();
+  toast(state.pet.on ? 'Pet on.' : 'Pet hidden.', state.pet.on ? 'Your pet is back with all its growth.' : 'Its growth and name are kept.');
+}
+function pickPet(kind) {
+  const tier = petTier();
+  if (tier === 'free') { lockToast('Picking a pet'); return; }
+  if (!petAllowedKeys().includes(kind)) { lockToast('More pet choices'); return; }
+  state.pet.kind = kind;
+  state.pet.revealed = true;
+  saveState();
+  render();
+  renderSheet();
+  toast(petByKey(kind).label + ' is your pet now.');
+}
+function togglePetExtra(key) {
+  if (petTier() !== 'unlimited') { lockToast('Pet extras'); return; }
+  if (!PET_EXTRAS.some((e) => e.key === key)) return;
+  const set = new Set(Array.isArray(state.pet.extras) ? state.pet.extras : []);
+  if (set.has(key)) set.delete(key); else set.add(key);
+  state.pet.extras = PET_EXTRAS.map((e) => e.key).filter((k) => set.has(k));
+  saveState();
+  render();
+  renderSheet();
+}
+function savePetName(raw) {
+  if (petTier() !== 'unlimited') { lockToast('Naming your pet'); return; }
+  const name = String(raw || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+  state.pet.name = name;
+  saveState();
+  render();
+  renderSheet();
+  toast(name ? 'Pet named ' + name + '.' : 'Pet name cleared.');
+}
+
+function petCardHTML() {
+  if (!state.pet || !state.pet.on) return '';
+  ensurePetRevealed();
+  const tier = petTier();
+  const pet = petByKey(petDisplayKey());
+  const stage = petStageInfo(state.pet.growth);
+  const displayName = tier === 'unlimited' && state.pet.name ? state.pet.name : pet.label;
+  const note = stage.nextLabel
+    ? stage.remaining + ' more check' + (stage.remaining === 1 ? '' : 's') + ' to ' + stage.nextLabel
+    : 'All grown up and happy.';
+  const extras = (tier === 'unlimited' ? state.pet.extras : [])
+    .map((k) => PET_EXTRAS.find((e) => e.key === k)).filter(Boolean);
+  return `<section class="pet-card ${memory.petHappy ? 'is-happy' : ''}" data-pet="${pet.key}" data-pet-stage="${esc(stage.label.toLowerCase())}" aria-label="Your pet: ${esc(displayName)}, ${esc(stage.label)}">
+    <div class="pet-pic" aria-hidden="true"><span class="pet-emoji">${pet.emoji}</span>${memory.petHappy ? '<span class="pet-heart">♥</span>' : ''}</div>
+    <div class="pet-info">
+      <div class="pet-line"><strong class="pet-name">${esc(displayName)}</strong><span class="pet-stage">${esc(stage.label)}</span>${tier === 'free' ? '<span class="pet-tag">Mystery pet</span>' : ''}</div>
+      <div class="pet-progress" role="progressbar" aria-valuenow="${stage.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Pet growth to next stage"><i style="width:${stage.pct}%"></i></div>
+      <p class="pet-note">${esc(note)}</p>
+    </div>
+    ${extras.length ? `<div class="pet-extras" aria-label="Pet extras">${extras.map((e) => `<span title="${esc(e.label)}" aria-label="${esc(e.label)}">${e.emoji}</span>`).join('')}</div>` : ''}
+  </section>`;
+}
+
+function petSettingsHTML() {
+  const tier = petTier();
+  const tag = tier === 'unlimited' ? 'Ultimate' : tier === 'pro' ? 'Pro' : 'Free';
+  const current = petDisplayKey();
+  const choices = tier === 'free' ? '' : `<div class="pet-choices">${petAllowedKeys().map((key) => {
+    const p = petByKey(key);
+    const active = current === key;
+    return `<button type="button" class="pet-choice ${active ? 'is-active' : ''}" data-action="pick-pet" data-kind="${p.key}" aria-pressed="${active}"><span aria-hidden="true">${p.emoji}</span>${esc(p.label)}</button>`;
+  }).join('')}</div>`;
+  const extras = tier === 'unlimited'
+    ? `<div class="pet-choices" style="margin-top:8px">${PET_EXTRAS.map((e) => {
+        const active = state.pet.extras.includes(e.key);
+        return `<button type="button" class="pet-choice pet-extra ${active ? 'is-active' : ''}" data-action="toggle-pet-extra" data-extra="${e.key}" aria-pressed="${active}"><span aria-hidden="true">${e.emoji}</span>${esc(e.label)}</button>`;
+      }).join('')}</div>`
+    : '';
+  const naming = tier === 'unlimited'
+    ? `<form class="pet-name-form" data-form="pet-name">
+        <div class="field">
+          <label for="pet-name-input">Pet name</label>
+          <input id="pet-name-input" type="text" name="name" maxlength="24" autocomplete="off" placeholder="e.g. Mochi" value="${esc(state.pet.name)}" />
+        </div>
+        <div class="field-row"><button type="submit" class="btn btn-small btn-primary">Save name</button></div>
+      </form>
+      <p class="sheet-note" style="margin-top:10px">Small extras</p>${extras}`
+    : '';
+  const body = tier === 'free'
+    ? `<p class="sheet-note">A mystery pet is revealed the first time it is shown. Picking a pet, naming it and extras come with Pro and Ultimate.</p>`
+    : tier === 'pro'
+      ? `<p class="sheet-note">Pick your pet. Naming and extras are on Ultimate.</p>${choices}`
+      : `<p class="sheet-note">Pick your pet, give it a name and add small extras.</p>${choices}${naming}`;
+  return `<section class="sheet-section" data-sheet-section="pet">
+    <h3>Pet <span class="tag">${tag}</span></h3>
+    <p class="sheet-note">Your pet grows when you check off tasks. Growth is kept across weekly resets.</p>
+    <div class="toggle-list"><div class="toggle-row">
+      <span class="tr-name"><span aria-hidden="true">🐾</span><span>Show my pet</span></span>
+      <button type="button" class="switch" role="switch" aria-checked="${state.pet.on}" aria-label="Show my pet" data-action="toggle-pet"></button>
+    </div></div>
+    <div class="pet-settings-body">${body}</div>
+  </section>`;
+}
+
+/* =====================================================================
    6. Rendering helpers
    ===================================================================== */
 const esc = (value) => String(value == null ? '' : value).replace(/[&<>"']/g, (c) => (
@@ -1136,7 +1332,9 @@ function checkTask(spaceId, index, checked) {
   const space = findSpace(spaceId);
   if (!space || !space.tasks[index]) return;
   const key = taskKey(spaceId, index);
+  const wasChecked = !!state.checks[key];
   if (checked) state.checks[key] = true; else delete state.checks[key];
+  if (checked && !wasChecked) addPetGrowth(1);
   saveState();
 
   if (checked && isPro()) {
@@ -1153,7 +1351,9 @@ function checkTask(spaceId, index, checked) {
 
 function checkDeep(id, checked) {
   if (!isViewingToday()) return;
+  const wasChecked = !!state.checks[deepKey(id)];
   if (checked) state.checks[deepKey(id)] = true; else delete state.checks[deepKey(id)];
+  if (checked && !wasChecked) addPetGrowth(1);
   saveState();
   if (checked) toast('Deep clean task done.', 'That is the kind of clean that lasts.');
   render();
@@ -1163,7 +1363,9 @@ function checkProject(id, checked) {
   if (!isViewingToday()) return;
   const project = (state.projects || []).find((p) => p.id === id);
   if (!project) return;
+  const wasDone = !!project.done;
   project.done = checked;
+  if (checked && !wasDone) addPetGrowth(1);
   saveState();
   if (checked) {
     confetti(20);
@@ -2037,12 +2239,12 @@ function todaySpacesHTML() {
 
 function mainHTML() {
   if (!isPro()) {
-    return dayHeadHTML() + freeIntroHTML() + freeListHTML();
+    return dayHeadHTML() + petCardHTML() + freeIntroHTML() + freeListHTML();
   }
   if (state.view === 'today' && state.quickWin) {
-    return dayHeadHTML() + quickWinHTML();
+    return dayHeadHTML() + petCardHTML() + quickWinHTML();
   }
-  return dayHeadHTML() + progressCardHTML() + viewSwitchHTML() +
+  return dayHeadHTML() + petCardHTML() + progressCardHTML() + viewSwitchHTML() +
     (state.view === 'all' ? allSpacesHTML() + unlimitedBuildersHTML(false) : (canSwitchDays() ? dayBarHTML() : '') + todaySpacesHTML());
 }
 
@@ -2221,6 +2423,8 @@ function settingsHTML() {
           <p class="sheet-note">Pick days for each task. Change your week plan any time.</p>
           <button type="button" class="btn btn-small btn-primary" data-action="open-week-plan">Plan your week</button>
         </section>` : ''}
+
+        ${petSettingsHTML()}
 
         <section class="sheet-section" data-sheet-section="membership">
           <h3>Membership <span class="tag">${PREVIEW_ENABLED ? 'Preview' : 'Whop'}</span>${ownerOn() ? `<button type="button" class="tag" data-action="owner-off" style="margin-left:8px;background:var(--ink);color:var(--surface);border:0;cursor:pointer;font-family:inherit" aria-label="Turn off owner mode" title="Turn off owner mode">Owner ✕</button>` : ''}</h3>
@@ -2575,6 +2779,9 @@ document.addEventListener('click', (event) => {
     case 'delete-chore': deleteChore(target.dataset.space || '', target.dataset.id || ''); break;
     case 'close-chore-form': choreEditor = null; render(); break;
     case 'toggle-space': toggleSpace(target.dataset.id); break;
+    case 'toggle-pet': togglePet(); break;
+    case 'pick-pet': pickPet(target.dataset.kind || ''); break;
+    case 'toggle-pet-extra': togglePetExtra(target.dataset.extra || ''); break;
     case 'delete-item': deleteItem(target.dataset.type, target.dataset.id); break;
     case 'set-item-color': setItemColor(target.dataset.type, target.dataset.id, target.dataset.color); break;
     case 'set-day-color': setDayColor(target.dataset.day, target.dataset.color); break;
@@ -2640,6 +2847,8 @@ document.addEventListener('submit', (event) => {
     addProject(form);
   } else if (kind === 'gift-code') {
     redeemGiftCode(data.get('code'));
+  } else if (kind === 'pet-name') {
+    savePetName(data.get('name'));
   }
 });
 
