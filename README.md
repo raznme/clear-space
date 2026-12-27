@@ -58,6 +58,39 @@ All Whop settings live in **Section 1 of `app.js`**, at the top of the file. Som
 
 Any user without an active, unexpired membership falls back to Tier 1 Free. Never commit real credentials to this repository.
 
+## Give away free access
+
+### Gift codes inside the app
+
+A gift code unlocks Pro or Ultimate for free on the device where it is entered. The user opens **Settings > Membership**, types the code, and taps **Apply code**. The code stays saved on that device. The user can remove it again in the same place.
+
+All codes live in `GIFT_CODES` near the top of `app.js`:
+
+```js
+const GIFT_CODES = {
+  'PROGIFT-7K2M': { tier: 'pro' },
+  'PROGIFT-9QX4': { tier: 'pro' },
+  'ULTGIFT-4H8P': { tier: 'unlimited' },
+  'ULTGIFT-6T2R': { tier: 'unlimited' }
+};
+```
+
+- Add, remove or rename codes in that list. Matching ignores case and spaces.
+- Add `until: '2027-01-31'` to a code to make it stop working after that day.
+- This is a static site, so the codes are visible in `app.js` and one code works on any number of devices. Use them as public gift codes or a thank-you code, not as secret one-time codes.
+
+### Whop promo codes and free trials
+
+Whop gives free access and discounts from its own dashboard:
+
+- **Free access:** create a **Free** checkout link (Dashboard > Checkout links > Create checkout link > Pricing type: Free).
+- **Free to paid:** add a **Free trial** to a recurring checkout link (Dashboard > Checkout links > edit link > Free trial > pick the free days). The user pays the normal price when the trial ends.
+- **Discount code:** create a promo code under Dashboard > Marketing > Promo codes. A 100% off code makes the paid plan free. Whop checkout also has an "Add promo code" button, and a hosted checkout link applies a code for you with `?promoCode=CODE`.
+
+To open your Whop offer from the app's **Upgrade on Whop** buttons, set `WHOP_CONFIG.promoCode` in `app.js` to a code, or set `WHOP_CONFIG.storeUrl` to your free or free-trial checkout link. Leave `promoCode` empty to use the plain store link.
+
+Whop handles the payment and the membership. In the app, the gift tier is read from the device, not from Whop.
+
 ## Files
 
 | File | Purpose |

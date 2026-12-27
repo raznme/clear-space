@@ -80,6 +80,7 @@ const WHOP_CONFIG = {
   apiBase: 'https://api.whop.com/api/v5',
   sessionEndpoint: '',          // optional: '/api/whop/session'
   storeUrl: 'https://whop.com/zeonix/clear-space-color-coded-motivational-cleaning-app/', // Whop store / checkout URL
+  promoCode: '',                // optional: added to the upgrade link as ?promoCode=YOUR_CODE
   plans: {
     pro_monthly:       { id: 'plan_Kpbksdb03jTRv',     tier: 'pro',       label: 'Pro monthly',       price: '$3.25/mo'  },
     pro_yearly:        { id: 'plan_ixK3rHgnaCkPk',     tier: 'pro',       label: 'Pro yearly',        price: '$24.95/yr' },
@@ -131,6 +132,43 @@ const atLeast = (t, min) => tierRank(t) >= tierRank(min);
 const tier = () => ACCESS.tier;
 const isPro = () => atLeast(ACCESS.tier, 'pro');
 const isUnlimited = () => ACCESS.tier === 'unlimited';
+
+/* Gift codes. Each code gives a free tier to the device it is entered on.
+   Case and extra spaces are ignored. `until` is optional (YYYY-MM-DD);
+   after that day the code stops working. Add, remove or change codes here. */
+const GIFT_CODES = {
+  'PROGIFT-7K2M': { tier: 'pro' },
+  'PROGIFT-9QX4': { tier: 'pro' },
+  'ULTGIFT-4H8P': { tier: 'unlimited' },
+  'ULTGIFT-6T2R': { tier: 'unlimited' }
+};
+
+function normalizeGiftCode(raw) {
+  return String(raw || '').toUpperCase().replace(/\s+/g, '');
+}
+
+function giftEntry(raw) {
+  const code = normalizeGiftCode(raw);
+  if (!code || !Object.prototype.hasOwnProperty.call(GIFT_CODES, code)) return null;
+  const entry = GIFT_CODES[code];
+  if (!entry || !TIERS[entry.tier]) return null;
+  if (entry.until) {
+    const end = Date.parse(entry.until + 'T23:59:59');
+    if (Number.isFinite(end) && Date.now() > end) return null;
+  }
+  return { code, tier: entry.tier, until: entry.until || '' };
+}
+
+function activeGift() {
+  const saved = state && state.gift;
+  if (!saved || !saved.code) return null;
+  return giftEntry(saved.code);
+}
+
+function giftTier() {
+  const gift = activeGift();
+  return gift ? gift.tier : 'free';
+}
 
 function planTierFromId(planId) {
   if (!planId) return 'free';
@@ -207,6 +245,11 @@ async function resolveWhopAccess() {
     render();
     return ACCESS;
   }
+  const gift = activeGift();
+  if (gift) {
+    applyAccess(gift.tier, 'gift', null);
+    return ACCESS;
+  }
   const token = whopSessionToken();
   if (!token) {
     applyAccess('free', 'fallback', null);
@@ -232,6 +275,15 @@ function applyAccess(nextTier, source, membership) {
   const safeTier = TIERS[nextTier] ? nextTier : 'free';
   if (ownerOn()) { // owner mode ignores every Whop result
     ACCESS.source = 'owner';
+    ACCESS.membership = membership || null;
+    ACCESS.checkedAt = Date.now();
+    render();
+    return;
+  }
+  const gift = activeGift(); // an active gift code stays above the Whop result
+  if (gift) {
+    ACCESS.tier = gift.tier;
+    ACCESS.source = 'gift';
     ACCESS.membership = membership || null;
     ACCESS.checkedAt = Date.now();
     render();
@@ -267,7 +319,14 @@ function startWhopLogin() {
 }
 
 function whopUpgradeUrl() {
-  return WHOP_CONFIG.storeUrl || '';
+  const base = WHOP_CONFIG.storeUrl || '';
+  const code = String(WHOP_CONFIG.promoCode || '').trim();
+  if (!base || !code) return base;
+  try {
+    const url = new URL(base);
+    url.searchParams.set('promoCode', code);
+    return url.toString();
+  } catch (e) { return base; }
 }
 
 function handleUpgradeClick() {
@@ -296,6 +355,7 @@ function defaultState() {
   return {
     version: 1,
     previewTier: 'free',
+    gift: null,
     view: 'today',
     quickWin: false,
     disabledSpaces: [],
@@ -335,6 +395,10 @@ function mergeState(base, saved) {
   if (!TIERS[next.previewTier]) next.previewTier = 'free';
   if (!['today', 'all'].includes(next.view)) next.view = 'today';
   if (!TIER_KEYS.includes(next.previewTier)) next.previewTier = 'free';
+  const savedGift = saved.gift;
+  next.gift = (savedGift && typeof savedGift === 'object' && savedGift.code && TIERS[savedGift.tier])
+    ? { code: normalizeGiftCode(savedGift.code), tier: savedGift.tier, at: Number(savedGift.at) || 0 }
+    : null;
   return next;
 }
 
@@ -906,9 +970,10 @@ function turnOffOwner() {
     const qs = params.toString();
     history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '') + location.hash);
   }
-  state.previewTier = 'free';
-  ACCESS.tier = 'free';
-  ACCESS.source = 'fallback';
+  const gift = giftTier();
+  state.previewTier = gift;
+  ACCESS.tier = gift;
+  ACCESS.source = gift === 'free' ? 'fallback' : 'gift';
   ACCESS.membership = null;
   state.quickWin = false;
   stopTimer();
@@ -916,6 +981,40 @@ function turnOffOwner() {
   render();
   toast('Owner mode off.', 'The app uses the normal tier rules again.');
   if (!PREVIEW_ENABLED) resolveWhopAccess();
+}
+
+function redeemGiftCode(raw) {
+  const entry = giftEntry(raw);
+  if (!entry) {
+    toast('That gift code is not valid.', 'Check the code and try again.');
+    return false;
+  }
+  state.gift = { code: entry.code, tier: entry.tier, at: Date.now() };
+  state.previewTier = entry.tier;
+  ACCESS.tier = entry.tier;
+  ACCESS.source = 'gift';
+  viewDay = '';
+  if (!isPro()) { state.quickWin = false; stopTimer(); }
+  saveState();
+  render();
+  renderSheet();
+  toast('Gift code applied.', TIERS[entry.tier].label + ' is free on this device.');
+  return true;
+}
+
+function clearGiftCode() {
+  if (!state.gift) return;
+  state.gift = null;
+  const fallback = ownerOn() ? 'unlimited' : 'free';
+  state.previewTier = fallback;
+  ACCESS.tier = fallback;
+  ACCESS.source = ownerOn() ? 'owner' : (PREVIEW_ENABLED ? 'preview' : 'fallback');
+  if (!isPro()) { state.quickWin = false; stopTimer(); }
+  saveState();
+  render();
+  renderSheet();
+  toast('Gift code removed.');
+  if (!PREVIEW_ENABLED && !ownerOn()) resolveWhopAccess();
 }
 
 function openSheet(scrollTo) {
@@ -1343,9 +1442,10 @@ function resetAllData() {
   if (!window.confirm('Clear every saved space, task, color and check-off on this device?')) return;
   state = defaultState();
   viewDay = '';
-  if (PREVIEW_ENABLED) {
-    state.previewTier = ACCESS.tier;
-  }
+  const fallback = ownerOn() ? 'unlimited' : 'free';
+  state.previewTier = fallback;
+  ACCESS.tier = fallback;
+  ACCESS.source = ownerOn() ? 'owner' : (PREVIEW_ENABLED ? 'preview' : 'fallback');
   saveState();
   render();
   renderSheet();
@@ -1941,11 +2041,17 @@ function lockedStripHTML() {
 function settingsHTML() {
   const sourceLine = ownerOn()
     ? 'Owner mode. Tap a tier to test it. Tap the Owner badge to turn it off.'
-    : ACCESS.source === 'whop'
-      ? 'Signed in with Whop. Active membership: ' + TIERS[tier()].label + '.'
-      : ACCESS.source === 'preview'
-        ? 'Preview mode. Use the tier switcher to see each plan.'
-        : 'No active Whop membership found. Tier 1 Free is active.';
+    : ACCESS.source === 'gift'
+      ? 'Gift code active: ' + TIERS[tier()].label + ' is free on this device.'
+      : ACCESS.source === 'whop'
+        ? 'Signed in with Whop. Active membership: ' + TIERS[tier()].label + '.'
+        : ACCESS.source === 'preview'
+          ? 'Preview mode. Use the tier switcher to see each plan.'
+          : 'No active Whop membership found. Tier 1 Free is active.';
+  const gift = activeGift();
+  const giftNote = gift
+    ? 'Gift code active: ' + TIERS[gift.tier].label + ' is free on this device.' + (gift.until ? ' Code ends after ' + gift.until + '.' : '')
+    : 'Have a code? Enter it to unlock Pro or Ultimate on this device for free.';
 
   const planCards = [
     ['free', 'Tier 1 · Free', 'Basic · always free'],
@@ -2021,6 +2127,17 @@ function settingsHTML() {
           <h3>Membership <span class="tag">${PREVIEW_ENABLED ? 'Preview' : 'Whop'}</span>${ownerOn() ? `<button type="button" class="tag" data-action="owner-off" style="margin-left:8px;background:var(--ink);color:var(--surface);border:0;cursor:pointer;font-family:inherit" aria-label="Turn off owner mode" title="Turn off owner mode">Owner ✕</button>` : ''}</h3>
           <p class="sheet-note">${esc(sourceLine)}</p>
           <div class="plan-grid">${planCards}</div>
+          <form class="gift-form" data-form="gift-code">
+            <div class="field">
+              <label for="gift-code">Gift code</label>
+              <input type="text" id="gift-code" name="code" maxlength="60" autocomplete="off" spellcheck="false" placeholder="Enter a gift code" />
+            </div>
+            <div class="field-row">
+              <button type="submit" class="btn btn-small btn-primary">Apply code</button>
+              ${gift ? '<button type="button" class="btn btn-small" data-action="clear-gift">Remove gift code</button>' : ''}
+            </div>
+            <p class="sheet-note">${esc(giftNote)}</p>
+          </form>
           <div class="field-row" style="margin-top:12px">
             <button type="button" class="btn btn-small" data-action="connect-whop">Connect Whop account</button>
             ${upgradeBadgeHTML()}
@@ -2248,6 +2365,7 @@ document.addEventListener('click', (event) => {
   switch (action) {
     case 'set-tier': setPreviewTier(target.dataset.tier); break;
     case 'owner-off': turnOffOwner(); break;
+    case 'clear-gift': clearGiftCode(); break;
     case 'open-settings': openSheet(target.dataset.scroll); break;
     case 'upgrade': handleUpgradeClick(); break;
     case 'connect-whop': startWhopLogin(); break;
@@ -2378,6 +2496,8 @@ document.addEventListener('submit', (event) => {
     addDeepClean(form);
   } else if (kind === 'add-project') {
     addProject(form);
+  } else if (kind === 'gift-code') {
+    redeemGiftCode(data.get('code'));
   }
 });
 
@@ -2480,6 +2600,14 @@ function boot() {
     ACCESS.tier = 'free';
     ACCESS.source = 'fallback';
   }
+  if (!ownerOn() && !(previewParam && TIERS[previewParam])) {
+    const gift = activeGift();
+    if (gift) {
+      state.previewTier = gift.tier;
+      ACCESS.tier = gift.tier;
+      ACCESS.source = 'gift';
+    }
+  }
 
   runAutoResets();
   render();
@@ -2489,7 +2617,7 @@ function boot() {
   }
 
   if (!PREVIEW_ENABLED && !ownerOn()) {
-    document.body.dataset.tier = 'free';
+    document.body.dataset.tier = ACCESS.tier;
     resolveWhopAccess().then(() => {
       render();
     });

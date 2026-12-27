@@ -771,6 +771,11 @@ details[open] summary { margin-bottom: 6px; }
 .field-row .btn { flex: none; }
 
 .plan-grid { display: grid; gap: 8px; grid-template-columns: 1fr; }
+
+/* Gift code */
+.gift-form { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.gift-form .field { margin-bottom: 8px; }
+.gift-form .sheet-note { margin: 8px 0 0; }
 .plan-card {
   border: 1px solid var(--line);
   border-radius: 12px;
